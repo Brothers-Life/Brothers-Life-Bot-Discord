@@ -7,9 +7,11 @@ import { ForbiddenError, ValidationError } from './errors.js';
 
 // New places of a server's roles so that the network roles sit on top, in the given order. `all`: roles from the
 // lowest to the highest; `block`: ids from the highest to the lowest. Other bots' roles and what is above the bot
-// stay where they are. Empty when everything is already in place.
-export function roleArrangement(all, block) {
-	const movable = all.filter(r => r.belowBot && !r.managed);
+// stay where they are, and so do the `free` roles (placed by hand: the others are ordered around them).
+// Empty when everything is already in place.
+export function roleArrangement(all, block, free = []) {
+	const kept = new Set(free);
+	const movable = all.filter(r => r.belowBot && !r.managed && !kept.has(r.id));
 	const ids = new Set(movable.map(r => r.id));
 	const top = new Set(block);
 	const wanted = [...movable.filter(r => !top.has(r.id)).map(r => r.id), ...block.filter(id => ids.has(id)).reverse()];
@@ -70,10 +72,11 @@ export function createStaffSync({ db, network, ranks, audit, executor, settings,
 		return map;
 	}
 
-	// Network roles of a server, from the highest to the lowest: the order of the main server, then the others
+	// Network roles of a server, from the highest to the lowest: the order of the main server, then the others.
+	// `free`: roles of the ranks "placed by hand", which are neither ordered nor moved.
 	async function networkRoles(guildId) {
 		const mainId = await network.getMainId();
-		if (!mainId || mainId === guildId) return [];
+		if (!mainId || mainId === guildId) return { block: [], free: [] };
 		const [mainRoles, roles, mainLinks, links, mirror, copied] = await Promise.all([
 			executor.listRoles(mainId), executor.listRoles(guildId), linksOf(mainId), linksOf(guildId), mirrorOf(guildId), settings.get(COPIED_KEY, {}),
 		]);
@@ -89,7 +92,12 @@ export function createStaffSync({ db, network, ranks, audit, executor, settings,
 			if (same && named.has(same.id)) block.add(same.id);
 		}
 		for (const id of byPlace([...links.values()].flat().concat([...named]))) block.add(id);
-		return [...block];
+		const freeRanks = new Set((await ranks.list()).filter(r => r.freeOrder).map(r => r.id));
+		const free = new Set([
+			...[...links].filter(([rankId]) => freeRanks.has(rankId)).flatMap(([, roleIds]) => roleIds),
+			...[...mirror.values()].filter(m => freeRanks.has(m.rankId)).map(m => m.roleId),
+		]);
+		return { block: [...block].filter(id => !free.has(id)), free: [...free] };
 	}
 
 	// Puts the network roles of a server on top of its own roles, in the same order everywhere.
@@ -114,10 +122,10 @@ export function createStaffSync({ db, network, ranks, audit, executor, settings,
 		const name = (await network.find(guildId))?.name ?? guildId;
 		if (automatic && (orderRefused.get(guildId) ?? 0) > now()) return null;
 		try {
-			const block = await networkRoles(guildId);
+			const { block, free } = await networkRoles(guildId);
 			if (!block.length) return null;
 			const all = await executor.listRolePositions(guildId);
-			const positions = roleArrangement(all, block);
+			const positions = roleArrangement(all, block, free);
 			if (positions.length) {
 				// Why Discord would refuse, said in plain words before asking it (it only answers "Missing Permissions")
 				const refusal = orderRefusal(await executor.botRoleInfo?.(guildId), positions);

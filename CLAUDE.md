@@ -75,6 +75,7 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 
 ### Synchro du staff (`src/core/staffSync.js`)
 - Ciblée : `staffSync.schedule({ all | guilds | users | order })` regroupe les demandes 1,5 s puis ne refait que ça (`flush()` dans les tests, une seule synchro à la fois). `ranks.assign/unassign` → la personne ; `staff_sync.links`, rôle créé/renommé, serveur activé → ce serveur ; rôle seulement déplacé → ordre des rôles du serveur (`roleChanged`, ignoré 20 s après un `moveRoles` du bot) ; autre `ranks.*`, serveur principal → tout.
+- Rang « placé à la main » (`ranks.free_order`, `rank.freeOrder`, migration 016, interrupteur dans la fiche du rang) : ses rôles liés ou miroirs sont toujours donnés/retirés mais jamais déplacés ; `roleArrangement(all, block, free)` range les autres autour (ils gardent leur numéro de position).
 - Jamais de lecture membre par membre dans une synchro de serveur : `executor.memberRoleSnapshot(guildId, { roleIds, userIds })` répond depuis la liste complète des membres (chargée une fois par serveur, `fullMemberLists`), et `getMemberRoleIds` ne demande plus rien à Discord pour un absent d'un serveur chargé.
 
 ### Commandes et panel après l'audit de logique (v1.11.0)

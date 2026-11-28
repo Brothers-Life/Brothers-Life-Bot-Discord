@@ -16,8 +16,8 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 		allRoles: db.prepare('SELECT rank_id, guild_id, role_id FROM rank_roles'),
 		perms: db.prepare('SELECT permission FROM rank_permissions WHERE rank_id = ? ORDER BY permission'),
 		roles: db.prepare('SELECT guild_id, role_id FROM rank_roles WHERE rank_id = ?'),
-		insert: db.prepare('INSERT INTO ranks (name, level, color, inherit, sync_roles, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'),
-		update: db.prepare('UPDATE ranks SET name = ?, level = ?, color = ?, inherit = ?, sync_roles = ?, updated_at = ? WHERE id = ?'),
+		insert: db.prepare('INSERT INTO ranks (name, level, color, inherit, sync_roles, free_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
+		update: db.prepare('UPDATE ranks SET name = ?, level = ?, color = ?, inherit = ?, sync_roles = ?, free_order = ?, updated_at = ? WHERE id = ?'),
 		lower: db.prepare('SELECT id, name FROM ranks WHERE level < ? ORDER BY level DESC'),
 		delete: db.prepare('DELETE FROM ranks WHERE id = ?'),
 		clearPerms: db.prepare('DELETE FROM rank_permissions WHERE rank_id = ?'),
@@ -56,6 +56,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 			color: row.color,
 			inherit: Boolean(row.inherit),
 			syncRoles: Boolean(row.sync_roles),
+			freeOrder: Boolean(row.free_order),
 			permissions: own,
 			inherited,
 			effectivePermissions: [...own, ...inherited.map(i => i.permission)],
@@ -98,6 +99,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 					color: row.color,
 					inherit: Boolean(row.inherit),
 					syncRoles: Boolean(row.sync_roles),
+					freeOrder: Boolean(row.free_order),
 					permissions: own,
 					inherited,
 					effectivePermissions: [...own, ...inherited.map(i => i.permission)],
@@ -218,7 +220,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 
 		invalidate,
 
-		async create(actor, { name, level, color = null, permissions = [], inherit = false, syncRoles = true }) {
+		async create(actor, { name, level, color = null, permissions = [], inherit = false, syncRoles = true, freeOrder = false }) {
 			requirePermission(actor, 'ranks.manage');
 			validate({ name, level, color, permissions });
 			requireBelow(actor, level);
@@ -229,7 +231,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 
 			const id = await db.transaction(async () => {
 				const at = now();
-				const { lastInsertRowid } = await q.insert.run(name.trim(), level, color, inherit ? 1 : 0, syncRoles ? 1 : 0, at, at);
+				const { lastInsertRowid } = await q.insert.run(name.trim(), level, color, inherit ? 1 : 0, syncRoles ? 1 : 0, freeOrder ? 1 : 0, at, at);
 				for (const permission of new Set(permissions)) await q.addPerm.run(lastInsertRowid, permission);
 				return Number(lastInsertRowid);
 			})();
@@ -256,6 +258,8 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 			}
 			const inherit = patch.inherit !== undefined ? Boolean(patch.inherit) : rank.inherit;
 			const syncRoles = patch.syncRoles !== undefined ? Boolean(patch.syncRoles) : rank.syncRoles;
+			// Roles of this rank placed by hand on each server: the sync never moves them
+			const freeOrder = patch.freeOrder !== undefined ? Boolean(patch.freeOrder) : rank.freeOrder;
 			if (inherit && (!rank.inherit || patch.level !== undefined)) {
 				requireHeld(actor, (await inheritedOf({ inherit: 1, level: patch.level ?? rank.level }, patch.permissions ?? rank.permissions)).map(i => i.permission));
 			}
@@ -267,6 +271,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 					patch.color !== undefined ? patch.color : rank.color,
 					inherit ? 1 : 0,
 					syncRoles ? 1 : 0,
+					freeOrder ? 1 : 0,
 					now(),
 					id,
 				);
@@ -286,6 +291,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 				...(removed.length ? { removed } : {}),
 				...(inherit !== rank.inherit ? { inherit } : {}),
 				...(syncRoles !== rank.syncRoles ? { syncRoles } : {}),
+				...(freeOrder !== rank.freeOrder ? { freeOrder } : {}),
 			});
 			return updated;
 		},
@@ -295,7 +301,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 			const rank = await getOrThrow(id);
 			let copyName = String(name ?? '').trim() || `${rank.name} (copie)`;
 			for (let i = 2; !name && await q.byName.get(copyName, -1); i++) copyName = `${rank.name} (copie ${i})`;
-			return service.create(actor, { name: copyName.slice(0, 50), level: level ?? Math.max(0, rank.level - 1), color: rank.color, permissions: rank.permissions, inherit: rank.inherit, syncRoles: rank.syncRoles });
+			return service.create(actor, { name: copyName.slice(0, 50), level: level ?? Math.max(0, rank.level - 1), color: rank.color, permissions: rank.permissions, inherit: rank.inherit, syncRoles: rank.syncRoles, freeOrder: rank.freeOrder });
 		},
 
 		async remove(actor, id) {

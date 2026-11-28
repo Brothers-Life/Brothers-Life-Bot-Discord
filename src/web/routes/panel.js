@@ -122,6 +122,7 @@ export function registerPanelRoutes(app, { core, runtime }) {
 			permissions: { type: 'array', items: { type: 'string' }, maxItems: 200 },
 			inherit: { type: 'boolean' },
 			syncRoles: { type: 'boolean' },
+			freeOrder: { type: 'boolean' },
 		},
 		additionalProperties: false,
 	};

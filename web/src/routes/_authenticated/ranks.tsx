@@ -26,9 +26,9 @@ export const Route = createFileRoute('/_authenticated/ranks')({
   component: RanksPage,
 })
 
-type Draft = { id?: number; name: string; level: number; color: string; permissions: string[]; roleIds: string[]; inherit: boolean; syncRoles: boolean }
+type Draft = { id?: number; name: string; level: number; color: string; permissions: string[]; roleIds: string[]; inherit: boolean; syncRoles: boolean; freeOrder: boolean }
 
-const EMPTY: Draft = { name: '', level: 10, color: '#ff9628', permissions: ['panel.access'], roleIds: [], inherit: true, syncRoles: true }
+const EMPTY: Draft = { name: '', level: 10, color: '#ff9628', permissions: ['panel.access'], roleIds: [], inherit: true, syncRoles: true, freeOrder: false }
 
 // Ready-made sets of permissions (only what the editor may give is applied)
 const PRESETS: { label: string; hint: string; match: (key: string) => boolean }[] = [
@@ -60,7 +60,7 @@ function RanksPage() {
 
   const save = useMutation({
     mutationFn: async (d: Draft) => {
-      const body = { name: d.name, level: d.level, color: d.color || null, permissions: d.permissions, inherit: d.inherit, syncRoles: d.syncRoles }
+      const body = { name: d.name, level: d.level, color: d.color || null, permissions: d.permissions, inherit: d.inherit, syncRoles: d.syncRoles, freeOrder: d.freeOrder }
       const rank = d.id
         ? await api<Rank>(`/ranks/${d.id}`, { method: 'PATCH', body })
         : await api<Rank>('/ranks', { method: 'POST', body })
@@ -108,7 +108,7 @@ function RanksPage() {
   const ranks = data?.ranks ?? []
   const toDraft = (rank: Rank): Draft => ({
     id: rank.id, name: rank.name, level: rank.level, color: rank.color ?? '', permissions: rank.permissions,
-    roleIds: rank.roles.filter((r) => r.guildId === data?.mainGuildId).map((r) => r.roleId), inherit: rank.inherit, syncRoles: rank.syncRoles,
+    roleIds: rank.roles.filter((r) => r.guildId === data?.mainGuildId).map((r) => r.roleId), inherit: rank.inherit, syncRoles: rank.syncRoles, freeOrder: rank.freeOrder,
   })
 
   return (
@@ -398,6 +398,17 @@ function RankDialog({ draft, payload, maxLevel, canGrant, saving, onClose, onSav
                       {d.syncRoles
                         ? 'Les membres de ce rang reçoivent aussi le rôle lié sur chaque serveur du réseau (page « Rôles du staff », ou bouton « Copier le rôle »).'
                         : 'Le rang ne donne des rôles que sur le serveur principal : les autres serveurs ne sont pas touchés.'}
+                    </span>
+                  </span>
+                </label>
+                <label className='flex items-start gap-3 rounded-lg border p-3 text-sm'>
+                  <Switch checked={d.freeOrder} onCheckedChange={(freeOrder) => setD({ ...d, freeOrder })} className='mt-0.5' />
+                  <span>
+                    <span className='font-medium'>Rôle déplaçable librement dans l’ordre des rôles</span>
+                    <span className='block text-xs text-muted-foreground'>
+                      {d.freeOrder
+                        ? 'Tu places ce rôle où tu veux sur chaque serveur : le bot ne le remet jamais à sa place et range les autres rôles du réseau autour. Il continue de le donner et de le retirer.'
+                        : 'Le bot range ce rôle avec les autres rôles du réseau, dans le même ordre que sur le serveur principal : s’il est déplacé à la main, il est remis à sa place.'}
                     </span>
                   </span>
                 </label>

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { withNetwork, ALICE, BOB, MAIN, OTHER } from '../helpers.js';
 import { ForbiddenError, ValidationError } from '../../src/core/errors.js';
+import { roleArrangement } from '../../src/core/staffSync.js';
 
 const MODO_MAIN = '800000000000000001';
 const MODO_OTHER = '810000000000000001';
@@ -361,4 +362,36 @@ test('a server where the role order is refused is left alone by the automatic sy
 	core.staffSync.schedule({ guilds: [OTHER] });
 	await core.staffSync.flush();
 	assert.equal(moves.length, 2);
+});
+
+test('role order: the roles of a rank placed by hand stay where they are, the others are ordered around them', async () => {
+	// From the lowest to the highest; network roles "a" above "b"
+	const all = ['own', 'a', 'free', 'own2', 'b'].map((id, i) => ({ id, position: i + 1, belowBot: true }));
+	assert.deepEqual(roleArrangement(all, ['a', 'b', 'free']).map(p => p.role), ['own', 'own2', 'free', 'b', 'a']);
+	assert.deepEqual(roleArrangement(all, ['a', 'b'], ['free']), [{ role: 'own', position: 1 }, { role: 'own2', position: 2 }, { role: 'b', position: 4 }, { role: 'a', position: 5 }]);
+	assert.deepEqual(roleArrangement(all.filter(r => r.id !== 'own2' && r.id !== 'a'), ['b'], ['free']), [], 'nothing to move around a free role');
+
+	const { core, executor, owner } = await setup();
+	const OWN = '810000000000000005';
+	const helper = await core.ranks.create(owner, { name: 'Helper', level: 10, permissions: [], freeOrder: true });
+	assert.equal(helper.freeOrder, true);
+	await core.ranks.setRoleLinks(owner, helper.id, ['800000000000000009']);
+	await core.staffSync.setLinks(owner, helper.id, OTHER, [HELPER_OTHER]);
+	// Highest first: the free role on top, a role of the server above the network role
+	executor.roles.set(OTHER, [{ id: HELPER_OTHER, name: 'Helper', editable: true }, { id: OWN, name: 'Membre', editable: true }, { id: MODO_OTHER, name: 'Modo', editable: true }]);
+	executor.roleMoves.length = 0;
+	await core.staffSync.syncAll();
+	assert.deepEqual(executor.roles.get(OTHER).map(r => r.id), [HELPER_OTHER, MODO_OTHER, OWN]);
+	assert.ok(executor.roleMoves.every(m => m.positions.every(p => p.role !== HELPER_OTHER)), 'the free role is never moved');
+
+	// Placed elsewhere by hand: left there
+	executor.roles.set(OTHER, [{ id: MODO_OTHER, name: 'Modo', editable: true }, { id: OWN, name: 'Membre', editable: true }, { id: HELPER_OTHER, name: 'Helper', editable: true }]);
+	executor.roleMoves.length = 0;
+	await core.staffSync.syncAll();
+	assert.deepEqual(executor.roleMoves, []);
+
+	// Back to an ordered rank: it joins the network roles on top
+	assert.equal((await core.ranks.update(owner, helper.id, { freeOrder: false })).freeOrder, false);
+	await core.staffSync.syncAll();
+	assert.equal(executor.roles.get(OTHER).at(-1).id, OWN);
 });
