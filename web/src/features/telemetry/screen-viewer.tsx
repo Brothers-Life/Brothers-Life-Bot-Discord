@@ -63,6 +63,11 @@ function useScreenStream(cid: string, video: React.RefObject<HTMLVideoElement | 
       source.addEventListener('sourceopen', () => {
         if (!source || buffer) return
         buffer = source.addSourceBuffer(mime)
+        // A piece the browser cannot decode fails here, without any exception
+        buffer.addEventListener('error', () => {
+          fail('La vidéo reçue du jeu est illisible. Ferme et relance la vue.')
+          socket?.close()
+        })
         buffer.addEventListener('updateend', () => {
           follow()
           pump()
@@ -93,6 +98,13 @@ function useScreenStream(cid: string, video: React.RefObject<HTMLVideoElement | 
         if (control.type === 'live' && control.mime) {
           open(control.mime)
           setPhase('live')
+          // The game said it films, but no picture came through
+          window.setTimeout(() => {
+            const el = video.current
+            if (stopped || !el || el.readyState >= 2) return
+            fail('Le jeu a démarré l’envoi mais aucune image n’arrive. Ferme et relance la vue ; si ça continue, regarde la console F8 du joueur.')
+            socket?.close()
+          }, 12_000)
         }
         if (control.type === 'end') fail(control.reason || 'La vue est terminée.', 'ended')
         if (control.type === 'error') fail(control.reason || 'La vue a échoué.')

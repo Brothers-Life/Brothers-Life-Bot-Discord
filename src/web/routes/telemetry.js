@@ -291,7 +291,7 @@ export function registerTelemetryIngestRoutes(app, { core, logger = console }) {
 			// Messages wait until the key is checked
 			let ready = null;
 			let started = false;
-			socket.on('message', async (data, isBinary) => {
+			const handle = async (data, isBinary) => {
 				try {
 					if (!await ready || closed) return;
 					if (!isBinary) {
@@ -304,6 +304,12 @@ export function registerTelemetryIngestRoutes(app, { core, logger = console }) {
 				catch {
 					await finish('Le jeu a envoyé un flux illisible.');
 				}
+			};
+			// One message at a time, in the order received: the first piece of video (the header every other piece
+			// needs) comes right behind the announcement and must wait for it, never be dropped or overtaken
+			let chain = Promise.resolve();
+			socket.on('message', (data, isBinary) => {
+				chain = chain.then(() => handle(data, isBinary));
 			});
 			ready = (async () => {
 				const session = await screen.publisher(id, request.query?.key).catch(() => null);
