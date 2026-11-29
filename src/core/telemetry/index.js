@@ -637,8 +637,9 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		alertsTick: () => alerts.check(),
 		// Daily
 		purgeTick: async () => {
-			await purgeOld();
+			const purged = await purgeOld();
 			await screen.purge();
+			return purged;
 		},
 		// For tests and the status of the page
 		health: () => ({ lastScrapeOk }),
