@@ -103,7 +103,7 @@ export type ScriptsView = {
   restarts: string[]
 }
 
-export type StaffItem = { ts: string; source: string; action: string | null; category: string; actor: string; target: string | null; targetCid?: string | null; reason: string | null; duration?: string | null }
+export type StaffItem = { ts: string; source: string; action: string | null; category: string; actor: string; target: string | null; targetCid?: string | null; reason: string | null; duration?: string | null; details?: Record<string, unknown> | null }
 export type StaffView = {
   days: number
   total: number

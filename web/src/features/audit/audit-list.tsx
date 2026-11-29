@@ -4,6 +4,7 @@ import type { AuditEntry } from '@/lib/types'
 import { ago, dateTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { EmptyState, Pill } from '@/components/app/ui'
+import { DetailRows } from './detail-rows'
 
 export const ACTION_LABELS: Record<string, string> = {
   'network.bot_joined': 'Bot ajouté sur un serveur',
@@ -83,6 +84,11 @@ function describe(entry: AuditEntry) {
   if (entry.action === 'system.install' && entry.target) parts.push(entry.target)
   if (entry.action === 'automod.trigger' && typeof d.reason === 'string') parts.push(`${d.user ?? ''} : ${d.reason}`)
   if (typeof d.username === 'string') parts.push(d.username)
+  if (typeof d.member === 'string') parts.push(d.member)
+  if (typeof d.position === 'string') parts.push(d.position)
+  if (typeof d.joueur === 'string') parts.push(d.joueur)
+  if (typeof d.status === 'string') parts.push(d.status)
+  if (!entry.action.startsWith('sanctions.') && typeof d.reason === 'string' && d.reason) parts.push(`« ${d.reason} »`)
   if (entry.action.startsWith('sanctions.') && typeof d.user === 'string') parts.push(d.user)
   if (entry.action.startsWith('sanctions.') && typeof d.reason === 'string' && d.reason) parts.push(`« ${d.reason} »`)
   return parts.join(' · ')
@@ -91,6 +97,24 @@ function describe(entry: AuditEntry) {
 function actor(entry: AuditEntry) {
   if (entry.actorId === 'system') return 'Système'
   return entry.actorName ?? entry.actorId
+}
+
+// Result of an action on each server of the network (sanctions, synchronisations)
+function Results({ results }: { results: AuditEntry['results'] }) {
+  const rows = Object.entries(results ?? {}) as [string, { ok?: boolean; error?: string; name?: string } | null][]
+  if (!rows.length) return null
+  const failed = rows.filter(([, r]) => !r?.ok)
+  return (
+    <div className='text-xs'>
+      <span className='text-muted-foreground'>Serveurs : </span>
+      {rows.length - failed.length}/{rows.length} réussis
+      {failed.length > 0 && (
+        <ul className='mt-1 grid gap-0.5 text-destructive'>
+          {failed.map(([guild, r]) => <li key={guild}>{r?.name ?? guild} : {r?.error ?? 'échec'}</li>)}
+        </ul>
+      )}
+    </div>
+  )
 }
 
 export function AuditList({ entries, compact = false }: { entries: AuditEntry[]; compact?: boolean }) {
@@ -127,19 +151,20 @@ export function AuditList({ entries, compact = false }: { entries: AuditEntry[];
               </time>
             </button>
             {expanded && (
-              <dl className='grid grid-cols-[minmax(0,1fr)] gap-x-4 gap-y-1 bg-muted/40 px-11 py-3 text-xs sm:grid-cols-[max-content_1fr]'>
-                <dt className='text-muted-foreground'>Date</dt><dd>{dateTime(entry.at)}</dd>
-                <dt className='text-muted-foreground'>Auteur</dt><dd>{actor(entry)} ({SOURCE_LABELS[entry.source]}){entry.actorName ? ` · ${entry.actorId}` : ''}</dd>
-                {entry.guildId && <><dt className='text-muted-foreground'>Serveur</dt><dd>{entry.guildId}</dd></>}
-                {entry.target && <><dt className='text-muted-foreground'>Cible</dt><dd>{entry.target}</dd></>}
-                {entry.details && (
-                  <>
-                    <dt className='text-muted-foreground'>Détails</dt>
-                    <dd><pre className='font-mono text-[11px] whitespace-pre-wrap'>{JSON.stringify(entry.details, null, 2)}</pre></dd>
-                  </>
-                )}
-                <dt className='text-muted-foreground'>Référence</dt><dd>#{entry.id} · {entry.action}</dd>
-              </dl>
+              <div className='grid gap-3 bg-muted/40 px-4 py-3 sm:px-11'>
+                <DetailRows
+                  changes
+                  rows={[
+                    ['Date', dateTime(entry.at)],
+                    ['Auteur', `${actor(entry)} (${SOURCE_LABELS[entry.source]})${entry.actorName ? ` · ${entry.actorId}` : ''}`],
+                    ['Serveur', entry.guildId ? (entry.guildName ? `${entry.guildName} · ${entry.guildId}` : entry.guildId) : null],
+                    ['Cible', entry.target],
+                  ]}
+                  details={entry.details}
+                />
+                <Results results={entry.results} />
+                <p className='text-[11px] text-muted-foreground'>Référence #{entry.id} · {entry.action}</p>
+              </div>
             )}
           </li>
         )

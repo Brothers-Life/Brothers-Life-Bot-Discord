@@ -1,0 +1,26 @@
+meta {
+  name: GET /audit/summary
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/audit/summary
+  body: none
+  auth: inherit
+}
+
+params:query {
+  ~actorId: 
+  ~days: 
+}
+
+docs {
+  Consulter — `GET /api/audit/summary`
+
+  Permission requise : `audit.view`
+
+  Paramètres de requête :
+  - `actorId` (string)
+  - `days` (integer)
+}

@@ -421,12 +421,13 @@ export function createViews({ q, getConfig, timezone, now }) {
 	// --- staff actions: txAdmin, admin tables of the game, announcements of the panel
 	async function staff({ days: period, staff: fStaff = null, cat: fCat = null, q: query = '' } = {}) {
 		const days = clampInt(period, 7, 1, 90);
-		const [ev, cmds] = await Promise.all([
+		const [ev, cmds, screens] = await Promise.all([
 			q(`SELECT ts, type, subtype, citizenid, player_name, data FROM tel_events
 				 WHERE ts > now() - make_interval(days => $1)
 					 AND (type = 'admin_action' OR (type = 'game_log' AND subtype = ANY($2)))
 				 ORDER BY ts DESC LIMIT 3000`, [days, STAFF_TABLES]),
-			q('SELECT ts, author, payload FROM tel_commands WHERE ts > now() - make_interval(days => $1) ORDER BY ts DESC LIMIT 200', [days]),
+			q('SELECT ts, author, payload FROM tel_commands WHERE type = \'announce\' AND ts > now() - make_interval(days => $1) ORDER BY ts DESC LIMIT 200', [days]),
+			q('SELECT ts, citizenid, player_name, viewer_name, started_at, ended_at, reason FROM tel_screen_sessions WHERE ts > now() - make_interval(days => $1) ORDER BY ts DESC LIMIT 200', [days]),
 		]);
 		const items = [];
 		for (const r of ev.rows) {
@@ -442,9 +443,19 @@ export function createViews({ q, getConfig, timezone, now }) {
 				targetCid: d.target_cid || (isTx ? r.citizenid : r.citizenid) || null,
 				reason: pick(d, ['reason', 'raison', 'details', 'message', 'note', 'description']),
 				duration: pick(d, ['duration', 'durée', 'expire']),
+				// Everything the game wrote about this action, for the detail window of the panel
+				details: d,
 			});
 		}
 		for (const c of cmds.rows) items.push({ ts: c.ts, source: 'panel', action: 'annonce', category: 'annonce', actor: c.author || '?', target: 'tous les joueurs', reason: c.payload?.message || null });
+		for (const s of screens.rows) {
+			const seconds = s.started_at ? Math.max(0, Math.round((new Date(s.ended_at ?? Date.now()) - new Date(s.started_at)) / 1000)) : 0;
+			items.push({
+				ts: s.ts, source: 'panel', action: 'écran regardé en direct', category: 'écran', actor: s.viewer_name || '?', target: s.player_name || s.citizenid, targetCid: s.citizenid,
+				reason: s.started_at ? null : (s.reason || 'aucune image reçue'), duration: seconds ? `${seconds} s` : null,
+				details: { vue: s.started_at ? 'image reçue' : 'aucune image', fin: s.reason || null },
+			});
+		}
 		items.sort((a, b) => new Date(b.ts) - new Date(a.ts));
 
 		// Rankings over the whole period, then the filters for the list

@@ -14,6 +14,8 @@ import { summarize } from '@/features/telemetry/labels'
 import type { Player } from '@/features/telemetry/types'
 import { Mono, PlayerLink, QueryError, Screenshot, TableSection } from '@/features/telemetry/ui'
 import { useMediaConfig } from '@/features/fivem/media'
+import { ScreenViewButton } from '@/features/telemetry/screen-viewer'
+import { useMe } from '@/hooks/use-me'
 import { GameAssetImage } from '@/features/fivem/media-image'
 
 export const Route = createFileRoute('/_authenticated/telemetry/players/$cid')({
@@ -60,6 +62,7 @@ function TelemetryPlayer() {
   const { cid } = Route.useParams()
   const q = useQuery({ queryKey: ['telemetry', 'player', cid], queryFn: () => api<Player>(`/telemetry/player?cid=${encodeURIComponent(cid)}`), refetchInterval: 60_000 })
   const media = useMediaConfig()
+  const { can } = useMe()
   const d = q.data
   const id = d?.ident
   const name = id?.name || cid
@@ -70,7 +73,12 @@ function TelemetryPlayer() {
   return (
     <Page
       title={`Télémétrie · ${name}`}
-      actions={<Button asChild variant='outline'><Link to='/telemetry/players'><ArrowLeft /> Tous les joueurs</Link></Button>}
+      actions={
+        <div className='flex flex-wrap gap-2'>
+          {q.data?.ident?.online && !q.data.ident.deleted && can('telemetry.screen') && <ScreenViewButton cid={cid} name={q.data.ident.name || cid} />}
+          <Button asChild variant='outline'><Link to='/telemetry/players'><ArrowLeft /> Tous les joueurs</Link></Button>
+        </div>
+      }
     >
       {q.error ? <QueryError error={q.error} /> : !d ? <Skeleton className='h-96 w-full' /> : (
         <div className='grid grid-cols-[minmax(0,1fr)] gap-6'>

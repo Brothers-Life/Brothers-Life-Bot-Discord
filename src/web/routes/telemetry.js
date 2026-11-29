@@ -1,3 +1,6 @@
+import { AppError } from '../../core/errors.js';
+import { SCREEN_MAX_SECONDS } from '../../core/telemetry/screen.js';
+
 // FiveM telemetry: views of the panel (/api/telemetry/…) and the ingestion of the bl_telemetry resource (/v1/…).
 // Query parameters keep the names of bl-panel-api (h, d, q, cid…) so the pages port as they are.
 
@@ -76,6 +79,10 @@ const configBody = {
 };
 
 const KEEP_ALIVE_MS = 20_000;
+// Live screen view: how long the game has to answer, how much video may wait for a slow viewer
+const SCREEN_ANSWER_MS = 25_000;
+const SCREEN_BACKLOG = 8 * 1024 * 1024;
+const SESSION_ID = { type: 'object', properties: { id: { type: 'string', pattern: '^[0-9a-f]{24}$' } }, required: ['id'] };
 
 export function registerTelemetryRoutes(app, { core }) {
 	const { telemetry } = core;
@@ -93,6 +100,77 @@ export function registerTelemetryRoutes(app, { core }) {
 	app.put('/api/telemetry/config', { config: { permission: 'telemetry.manage' }, schema: { body: configBody } }, async request => telemetry.setConfig(request.actor, request.body));
 	// The new token is shown once: panel only
 	app.post('/api/telemetry/config/token', { config: { permission: 'telemetry.manage', apiKey: false } }, async request => telemetry.generateIngestToken(request.actor));
+
+	// Live view of a player's game screen: asked here (panel only), then watched on the websocket below
+	app.post('/api/telemetry/screen', {
+		config: { permission: 'telemetry.screen', apiKey: false },
+		schema: { body: { type: 'object', required: ['cid'], properties: { cid }, additionalProperties: false } },
+	}, async request => telemetry.screenStart(request.actor, request.body, { viewerName: request.session?.username ?? null }));
+	app.get('/api/telemetry/screen', { config: { permission: 'telemetry.screen' } }, async request => telemetry.screenHistory(request.actor));
+
+	// Text messages: { type: 'asked' | 'live' | 'end' | 'error', … }; binary messages: the video, in order
+	app.get('/api/telemetry/screen/:id/watch', { websocket: true, config: { permission: 'telemetry.screen' }, schema: { params: SESSION_ID } }, async (socket, request) => {
+		const { id } = request.params;
+		const { screen } = telemetry;
+		const say = message => socket.readyState === 1 && socket.send(JSON.stringify(message));
+		let live = false;
+		let closed = false;
+		const stops = [];
+		const timers = [];
+		const finish = async (reason, type = 'end') => {
+			if (closed) return;
+			closed = true;
+			for (const timer of timers) clearInterval(timer);
+			for (const stop of stops) stop();
+			say({ type, reason });
+			if (socket.readyState <= 1) socket.close(1000);
+			await screen.end(id, reason).catch(() => undefined);
+		};
+		socket.on('close', () => void finish('La personne qui regardait a fermé la vue.'));
+		socket.on('error', () => undefined);
+		socket.on('message', () => undefined);
+		try {
+			await screen.assertViewer(id, request.actor.id);
+			stops.push(await screen.bus.subscribe(`${id}:v`, (chunk) => {
+				if (closed || socket.readyState !== 1) return;
+				if (socket.bufferedAmount > SCREEN_BACKLOG) return void finish('Ta connexion est trop lente pour suivre la vidéo.', 'error');
+				socket.send(chunk, { binary: true });
+			}));
+			stops.push(await screen.bus.subscribe(`${id}:ctl`, (raw) => {
+				let message;
+				try {
+					message = JSON.parse(raw.toString('utf8'));
+				}
+				catch {
+					return;
+				}
+				if (message.type === 'live') {
+					live = true;
+					say(message);
+				}
+				if (message.type === 'end') void finish(message.reason);
+			}));
+			if (closed) return;
+			await telemetry.screenAsk(request.actor, id);
+			say({ type: 'asked' });
+		}
+		catch (error) {
+			return void finish(error instanceof AppError ? error.message : 'Erreur interne.', 'error');
+		}
+		const asked = Date.now();
+		// Until the video arrives: what the game answered to the order (player not connected, resource too old…)
+		timers.push(setInterval(async () => {
+			if (live || closed) return;
+			const answer = await screen.answer(id).catch(() => null);
+			if (answer?.status === 'failed') return void finish(`Le jeu a refusé : ${answer.result || 'raison inconnue'}.`, 'error');
+			if (Date.now() - asked > SCREEN_ANSWER_MS) {
+				void finish(answer?.status === 'pending'
+					? 'Le serveur de jeu ne répond pas (éteint, ou ressource bl_telemetry arrêtée).'
+					: 'Le jeu du joueur n’a pas envoyé d’image (ressource bl_telemetry trop ancienne, ou jeu figé).', 'error');
+			}
+		}, 2000));
+		timers.push(setInterval(() => void finish('Durée maximale atteinte : relance la vue pour continuer.'), SCREEN_MAX_SECONDS * 1000));
+	});
 
 	// Live feed (Server-Sent Events): { status, logs, chat, sessions, deaths, alerts } every 3 s
 	app.get('/api/telemetry/stream', { config: { permission: 'telemetry.view' } }, (request, reply) => {
@@ -192,6 +270,54 @@ export function registerTelemetryIngestRoutes(app, { core, logger = console }) {
 			catch (error) {
 				return fail(reply, error);
 			}
+		});
+
+		// Live screen view: the game of the watched player sends its recording here. No ingest token (it never
+		// leaves the game server): the key made for this viewing only, given in the order.
+		scope.get('/v1/screen/:id/publish', { websocket: true }, async (socket, request) => {
+			const { screen } = telemetry;
+			const id = String(request.params.id ?? '');
+			let closed = false;
+			let stop = () => undefined;
+			const finish = async (reason) => {
+				if (closed) return;
+				closed = true;
+				stop();
+				if (socket.readyState <= 1) socket.close(1000);
+				if (reason) await screen.end(id, reason).catch(() => undefined);
+			};
+			socket.on('close', () => void finish('Le joueur s’est déconnecté ou son jeu a arrêté l’envoi.'));
+			socket.on('error', () => undefined);
+			// Messages wait until the key is checked
+			let ready = null;
+			let started = false;
+			socket.on('message', async (data, isBinary) => {
+				try {
+					if (!await ready || closed) return;
+					if (!isBinary) {
+						started = await screen.live(id, JSON.parse(data.toString('utf8')));
+						if (!started) await finish(null);
+						return;
+					}
+					if (started) await screen.bus.publish(`${id}:v`, data);
+				}
+				catch {
+					await finish('Le jeu a envoyé un flux illisible.');
+				}
+			});
+			ready = (async () => {
+				const session = await screen.publisher(id, request.query?.key).catch(() => null);
+				if (!session) {
+					closed = true;
+					socket.close(4401, 'unauthorized');
+					return false;
+				}
+				stop = await screen.bus.subscribe(`${id}:ctl`, (raw) => {
+					if (raw.toString('utf8').includes('"type":"end"')) void finish(null);
+				});
+				return true;
+			})();
+			await ready;
 		});
 
 		scope.post('/v1/commands/:id/ack', { onRequest: authorized }, async (request, reply) => {

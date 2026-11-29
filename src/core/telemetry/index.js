@@ -8,6 +8,8 @@ import { createViews } from './views.js';
 import { createSnapshots } from './snapshots.js';
 import { READINGS, EVENT_TYPES, EVENT_SUBTYPES, GAME_LOG_SUBTYPES, DB_CARDS, MIRROR_TABLES, COUNTED_TABLES } from './expected.js';
 import { createCommands } from './commands.js';
+import { createScreen } from './screen.js';
+import { createScreenBus } from './screenBus.js';
 import { createAlerts, ALERT_KINDS } from './alerts.js';
 import { scrub } from './privacy.js';
 
@@ -20,6 +22,7 @@ definePermission('telemetry.view', { label: 'Télémétrie FiveM : voir les donn
 definePermission('telemetry.economy', { label: 'Télémétrie FiveM : argent, inflation, sauts d’argent, traces', category: 'Télémétrie FiveM' });
 definePermission('telemetry.logs', { label: 'Télémétrie FiveM : console, chat, journaux du jeu', category: 'Télémétrie FiveM' });
 definePermission('telemetry.announce', { label: 'Télémétrie FiveM : annonces en jeu', category: 'Télémétrie FiveM' });
+definePermission('telemetry.screen', { label: 'Télémétrie FiveM : voir l’écran de jeu d’un joueur en direct', category: 'Télémétrie FiveM' });
 definePermission('telemetry.manage', { label: 'Télémétrie FiveM : réglages, jeton d’ingestion', category: 'Télémétrie FiveM' });
 
 export const SETTINGS_KEY = 'telemetry.config';
@@ -173,7 +176,7 @@ function parsePerf(body) {
 
 export { parsePerf };
 
-export function createTelemetry({ db, settings, logs, notifications, audit, config = {}, logger = console, fetchImpl = fetch, now = Date.now }) {
+export function createTelemetry({ db, settings, logs, notifications, audit, config = {}, logger = console, fetchImpl = fetch, now = Date.now, screenBus = createScreenBus({ url: config.REDIS_URL, logger }) }) {
 	// Errors are logged and give no rows, as in bl-panel-api: one broken event never loses the batch
 	// A failed write is data of the game that was lost: remembered (at most once a minute per kind of query) for
 	// the "Réception des données" page
@@ -257,6 +260,7 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 	const ingest = createIngest({ q, perf, snapshots, raiseAlert: alerts.raiseAlert, now });
 	const views = createViews({ q, getConfig, timezone, now });
 	const commands = createCommands({ q, raw });
+	const screen = createScreen({ q, raw, bus: screenBus });
 
 	// A read view: permission checked, identifiers scrubbed from the answer
 	// Everything received from the game, by kind, with the last time; "expected" kinds never seen have last = null
@@ -497,6 +501,24 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 			return { ok: true, id };
 		},
 
+		/* ----- live view of a player's game screen ----- */
+
+		// The viewing is prepared and written in the staff actions; the game is asked when the viewer listens
+		async screenStart(actor, { cid } = {}, { viewerName = null } = {}) {
+			need(actor, 'telemetry.screen');
+			const started = await screen.start({ citizenid: cid, viewerId: actor.id, viewerName });
+			await record(actor, 'telemetry.screen_view', { joueur: started.playerName, personnage: String(cid) });
+			return { id: started.id };
+		},
+		async screenAsk(actor, id) {
+			need(actor, 'telemetry.screen');
+			await screen.assertViewer(id, actor.id);
+			await screen.ask(id, actor.id);
+		},
+		screenHistory: view('telemetry.screen', () => screen.history()),
+		// Used by the two websockets of a viewing (viewer in the panel, recording of the game)
+		screen,
+
 		/* ----- configuration ----- */
 
 		async config(actor) {
@@ -614,13 +636,17 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		// Every 60 s
 		alertsTick: () => alerts.check(),
 		// Daily
-		purgeTick: () => purgeOld(),
+		purgeTick: async () => {
+			await purgeOld();
+			await screen.purge();
+		},
 		// For tests and the status of the page
 		health: () => ({ lastScrapeOk }),
 		streamTick,
 		close() {
 			subscribers.clear();
 			stopStream();
+			return screenBus.close();
 		},
 	};
 	return service;

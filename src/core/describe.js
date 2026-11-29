@@ -92,6 +92,7 @@ const TITLES = {
 	'tebex.secret': 'Clé secrète Tebex modifiée',
 	'ranks.legacy': 'Accès de l’ancien panel FiveM repris en rangs',
 	'telemetry.announce': 'Annonce envoyée en jeu (FiveM)',
+	'telemetry.screen_view': 'Écran de jeu d’un joueur regardé en direct',
 	'telemetry.config': 'Réglages de la télémétrie FiveM modifiés',
 	'telemetry.token': 'Nouveau jeton d’ingestion de la télémétrie',
 	'tebex.config': 'Réglages de la boutique modifiés',

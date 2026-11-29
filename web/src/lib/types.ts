@@ -76,6 +76,7 @@ export type AuditEntry = {
   // Readable title given by the server (null for an action it does not know)
   title?: string | null
   guildId: string | null
+  guildName?: string | null
   target: string | null
   details: Record<string, unknown> | null
   results: Record<string, unknown> | null

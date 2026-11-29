@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { listPermissions } from '../../core/permissions.js';
 import { NotFoundError, ForbiddenError } from '../../core/errors.js';
 import { MIRROR } from '../../core/logRouting.js';
-import { auditTitle } from '../../core/describe.js';
+import { auditTitle, auditTypes } from '../../core/describe.js';
 import { listStaff } from '../../core/staffActivity.js';
 import { fetchUsers } from './helpers.js';
 
@@ -21,7 +21,8 @@ export function registerPanelRoutes(app, { core, runtime }) {
 	async function withActorNames(entries) {
 		const ids = [...new Set(entries.map(e => e.actorId).filter(id => /^\d{17,20}$/.test(id)))];
 		const users = await fetchUsers(executor, ids);
-		return entries.map(e => ({ ...e, title: auditTitle(e.action), actorName: users.get(e.actorId)?.globalName ?? users.get(e.actorId)?.username ?? null }));
+		const guilds = new Map((await network.list()).map(g => [g.id, g.name]));
+		return entries.map(e => ({ ...e, title: auditTitle(e.action), guildName: e.guildId ? guilds.get(e.guildId) ?? null : null, actorName: users.get(e.actorId)?.globalName ?? users.get(e.actorId)?.username ?? null }));
 	}
 
 	// --- Identity & overview ---------------------------------------------------------------
@@ -253,11 +254,30 @@ export function registerPanelRoutes(app, { core, runtime }) {
 				properties: {
 					actorId: { type: 'string' }, action: { type: 'string' }, guildId: { type: 'string' },
 					from: { type: 'integer' }, to: { type: 'integer' }, before: { type: 'integer' }, limit: { type: 'integer', minimum: 1, maximum: 200 },
+					source: { type: 'string', enum: ['bot', 'panel', 'native', 'system'] }, search: { type: 'string', maxLength: 100 },
 				},
 			},
 		},
 	}, async (request) => {
 		return withActorNames(await audit.query(request.query));
+	});
+
+	// Every kind of action that exists (for the filter) and who did how much over a period
+	app.get('/api/audit/summary', {
+		config: { permission: 'audit.view' },
+		schema: { querystring: { type: 'object', properties: { actorId: { type: 'string' }, days: { type: 'integer', minimum: 1, maximum: 365 } } } },
+	}, async (request) => {
+		const days = request.query.days ?? 7;
+		const summary = await audit.summary({ from: Date.now() - days * 86_400_000, actorId: request.query.actorId });
+		const users = await fetchUsers(executor, summary.actors.map(a => a.actorId).filter(id => /^\d{17,20}$/.test(id)));
+		const labels = new Map(logs.categories().map(c => [c.key, c.label.replace(/\s*\(.*\)$/, '')]));
+		const known = Object.keys(auditTypes()).sort();
+		return {
+			days, total: summary.total,
+			actors: summary.actors.map(a => ({ ...a, name: users.get(a.actorId)?.globalName ?? users.get(a.actorId)?.username ?? null })),
+			categories: summary.categories.map(c => ({ ...c, label: labels.get(c.category) ?? c.category })),
+			all: known.map(key => ({ key, label: labels.get(key) ?? key })),
+		};
 	});
 
 	// --- Sessions ----------------------------------------------------------------------------

@@ -52,7 +52,8 @@ export function createAudit({ db, now = Date.now }) {
 		},
 
 		// Newest first, paginated with `before` (an id)
-		async query({ actorId, action, guildId, from, to, before, limit = 50 } = {}) {
+		// source: 'bot' | 'panel' | 'native' | 'system'; search: text looked for in the action, its target and its details
+		async query({ actorId, action, guildId, from, to, before, source, search, limit = 50 } = {}) {
 			const filters = {
 				actorId: ['actor_id = @actorId', actorId],
 				action: ['(action = @action OR action LIKE @actionPrefix)', action],
@@ -60,6 +61,8 @@ export function createAudit({ db, now = Date.now }) {
 				from: ['at >= @from', from],
 				to: ['at <= @to', to],
 				before: ['id < @before', before],
+				source: ['source = @source', SOURCES.has(source) ? source : null],
+				search: ['(action ILIKE @search OR target ILIKE @search OR details ILIKE @search)', String(search ?? '').trim() ? `%${String(search).trim().slice(0, 100).replace(/[\\%_]/g, '\\$&')}%` : null],
 			};
 			const where = [];
 			const params = {};
@@ -73,6 +76,19 @@ export function createAudit({ db, now = Date.now }) {
 
 			const sql = `SELECT * FROM audit_log ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT @limit`;
 			return (await db.prepare(sql).all(params)).map(toEntry);
+		},
+
+		// Who did how much since `from`, by kind of action: the ranking of the staff actions page
+		async summary({ from, actorId } = {}) {
+			const since = Number(from) || 0;
+			const params = { since, actorId: actorId ? String(actorId) : null };
+			const who = actorId ? 'AND actor_id = @actorId' : '';
+			const [actors, categories, total] = await Promise.all([
+				db.prepare(`SELECT actor_id AS "actorId", COUNT(*) AS n, MAX(at) AS last FROM audit_log WHERE at >= @since ${who} AND actor_id NOT IN ('system', 'automod') GROUP BY actor_id ORDER BY n DESC, actor_id LIMIT 25`).all(params),
+				db.prepare(`SELECT split_part(action, '.', 1) AS category, COUNT(*) AS n FROM audit_log WHERE at >= @since ${who} GROUP BY 1 ORDER BY n DESC, 1`).all(params),
+				db.prepare(`SELECT COUNT(*) AS n FROM audit_log WHERE at >= @since ${who}`).get(params),
+			]);
+			return { from: since, total: Number(total?.n ?? 0), actors: actors.map(a => ({ actorId: a.actorId, count: Number(a.n), last: Number(a.last) })), categories: categories.map(c => ({ category: c.category, count: Number(c.n) })) };
 		},
 
 		onRecord(listener) {

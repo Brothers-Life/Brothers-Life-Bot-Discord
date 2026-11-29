@@ -1,0 +1,17 @@
+meta {
+  name: GET /telemetry/screen
+  type: http
+  seq: 26
+}
+
+get {
+  url: {{baseUrl}}/api/telemetry/screen
+  body: none
+  auth: inherit
+}
+
+docs {
+  Consulter — `GET /api/telemetry/screen`
+
+  Permission requise : `telemetry.screen`
+}

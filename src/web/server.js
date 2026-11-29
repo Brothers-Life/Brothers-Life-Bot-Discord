@@ -94,7 +94,8 @@ export async function createWebServer({ config, core, runtime, consoleLog, versi
 
 	await app.register(cookie);
 	await app.register(rateLimit, { global: false });
-	await app.register(websocket, { options: { maxPayload: 4096 } });
+	// 1 MB: the pieces of video of a live screen view (/v1/screen/:id/publish); the other sockets only receive pings
+	await app.register(websocket, { options: { maxPayload: 1024 * 1024 } });
 	// API answers compressed (fast brotli level: they are made per request); the panel's built files are compressed
 	// once at build time (preCompressed below)
 	await app.register(fastifyCompress, {

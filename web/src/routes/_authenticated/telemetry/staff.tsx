@@ -11,7 +11,9 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ChartCard, Donut, TimeChart, type Serie } from '@/features/telemetry/charts'
 import { clean, dt, fmt } from '@/features/telemetry/format'
 import { sourceLabel } from '@/features/telemetry/labels'
-import type { StaffView } from '@/features/telemetry/types'
+import type { StaffItem, StaffView } from '@/features/telemetry/types'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { DetailRows } from '@/features/audit/detail-rows'
 import { Mono, PlayerLink, QueryError, Segmented, TableSection, When } from '@/features/telemetry/ui'
 
 export const Route = createFileRoute('/_authenticated/telemetry/staff')({
@@ -19,7 +21,7 @@ export const Route = createFileRoute('/_authenticated/telemetry/staff')({
 })
 
 const RANGES = [{ value: 1, label: '24 h' }, { value: 7, label: '7 j' }, { value: 30, label: '30 j' }]
-const CAT_TONE: Record<string, Tone> = { ban: 'danger', unban: 'success', kick: 'warning', warn: 'warning', tp: 'info', soin: 'success', prison: 'danger', 'argent / objets': 'accent', annonce: 'info', 'accès panel': 'accent' }
+const CAT_TONE: Record<string, Tone> = { ban: 'danger', unban: 'success', kick: 'warning', warn: 'warning', tp: 'info', soin: 'success', prison: 'danger', 'argent / objets': 'accent', annonce: 'info', écran: 'accent', 'accès panel': 'accent' }
 const MAIN = ['ban', 'kick', 'warn', 'tp', 'soin', 'argent / objets']
 const ALL = '__all'
 
@@ -28,6 +30,7 @@ function TelemetryStaff() {
   const [staff, setStaff] = useState('')
   const [cat, setCat] = useState('')
   const [text, setText] = useState('')
+  const [shown, setShown] = useState<StaffItem | null>(null)
   const term = useDeferredValue(text.trim())
   const params = new URLSearchParams({ days: String(days) })
   if (staff) params.set('staff', staff)
@@ -43,7 +46,7 @@ function TelemetryStaff() {
   return (
     <Page
       title='Télémétrie · Suivi staff'
-      description='Qui ban, kick, téléporte, donne de l’argent… Actions de txAdmin, des menus staff du jeu et des annonces du panel.'
+      description='Qui ban, kick, téléporte, donne de l’argent, regarde un écran… Actions de txAdmin, des menus staff du jeu et du panel. Clique une action pour voir tout son détail.'
       actions={<Segmented label='Période' value={days} options={RANGES} onChange={setDays} />}
     >
       {q.error ? <QueryError error={q.error} /> : !d ? <Skeleton className='h-96 w-full' /> : (
@@ -101,6 +104,7 @@ function TelemetryStaff() {
               </div>
             }
             exportName='actions-staff' rows={d.items} minWidth='52rem' maxHeight='40rem' empty='Aucune action ne correspond aux filtres.'
+            onRowClick={setShown}
             columns={[
               { key: 'ts', label: 'Heure', render: (it) => <span className='whitespace-nowrap text-muted-foreground'>{dt(it.ts)}</span>, csv: (it) => dt(it.ts) },
               { key: 'actor', label: 'Staff', render: (it) => <b>{it.actor}</b>, csv: (it) => it.actor },
@@ -112,6 +116,25 @@ function TelemetryStaff() {
           />
         </div>
       )}
+      <Dialog open={Boolean(shown)} onOpenChange={(open) => !open && setShown(null)}>
+        <DialogContent className='max-h-[90svh] overflow-y-auto sm:max-w-2xl'>
+          {shown && (
+            <>
+              <DialogHeader>
+                <DialogTitle>{shown.actor} · {shown.action || shown.category}</DialogTitle>
+                <DialogDescription>{dt(shown.ts)} · {sourceLabel(null, shown.source)}</DialogDescription>
+              </DialogHeader>
+              <DetailRows
+                rows={[
+                  ['Staff', shown.actor], ['Action', shown.action], ['Type', shown.category], ['Cible', shown.target], ['Personnage visé', shown.targetCid],
+                  ['Raison', shown.reason ? clean(shown.reason) : null], ['Durée', shown.duration],
+                ]}
+                details={shown.details}
+              />
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </Page>
   )
 }

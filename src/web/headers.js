@@ -8,6 +8,8 @@ export const SECURITY_HEADERS = {
 		'default-src \'self\'',
 		// Any https image (announcement previews), blob: for the card previews rendered by the server
 		'img-src \'self\' data: blob: https:',
+		// Live screen view of a player: the video received on the websocket is played from memory
+		'media-src \'self\' blob:',
 		'style-src \'self\' \'unsafe-inline\'',
 		'font-src \'self\' data:',
 		'connect-src \'self\'',
