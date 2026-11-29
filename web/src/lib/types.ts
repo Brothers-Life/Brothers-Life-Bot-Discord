@@ -242,6 +242,7 @@ export type PersonProfile = {
 }
 
 export type StaffRolesPayload = {
+  orderRoles: boolean
   ranks: RankSummary[]
   guilds: { id: string; name: string; isMain: boolean; links: Record<string, string[]>; mirrored: Record<string, string[]>; roles: Role[] }[]
 }

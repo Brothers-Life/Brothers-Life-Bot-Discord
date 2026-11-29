@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Switch } from '@/components/ui/switch'
 
 export const Route = createFileRoute('/_authenticated/staff-roles')({
   component: StaffRolesPage,
@@ -56,6 +57,13 @@ function StaffRolesPage() {
       qc.invalidateQueries({ queryKey: ['staff-roles'] })
     },
   })
+  const setOrder = useMutation({
+    mutationFn: (enabled: boolean) => api('/staff-roles/order', { method: 'PUT', body: { enabled } }),
+    onSuccess: (_, enabled) => {
+      toast.success(enabled ? 'Le bot range de nouveau les rôles du réseau' : 'Le bot ne déplace plus aucun rôle')
+      qc.invalidateQueries({ queryKey: ['staff-roles'] })
+    },
+  })
   const sync = useMutation({
     mutationFn: () => api<{ changed: number; order: RoleOrder[] }>('/staff-roles/sync', { method: 'POST' }),
     onSuccess: (r) => {
@@ -88,6 +96,19 @@ function StaffRolesPage() {
     >
       {isLoading && <Skeleton className='h-64 w-full' />}
       <SeeAlso links={others(RANKS_SEE_ALSO, '/staff-roles')}>Relie chaque rang à un rôle Discord sur chaque serveur.</SeeAlso>
+      {data && (
+        <label className='flex items-start gap-3 rounded-lg border p-3 text-sm'>
+          <Switch checked={data.orderRoles} disabled={!can('ranks.manage') || setOrder.isPending} onCheckedChange={(v) => setOrder.mutate(v)} className='mt-0.5' />
+          <span>
+            <span className='font-medium'>Le bot range les rôles du réseau</span>
+            <span className='block text-xs text-muted-foreground'>
+              {data.orderRoles
+                ? 'Sur chaque serveur, le bot remonte les rôles du réseau au-dessus des autres, dans l’ordre du serveur principal, et les remet en place s’ils sont déplacés (sauf ceux des rangs « déplaçables librement »).'
+                : 'Le bot ne déplace aucun rôle : tu les ranges toi-même sur chaque serveur. Il continue de donner et de retirer les rôles du staff.'}
+            </span>
+          </span>
+        </label>
+      )}
       {data && !data.ranks.length && <Section title='Aucun rang'><EmptyState title='Crée d’abord des rangs'>Sur la page <Link to='/ranks' className='text-primary hover:underline'>Rangs</Link>.</EmptyState></Section>}
       {data && data.ranks.length > 0 && (
         <Section title={`${data.ranks.length} rang${data.ranks.length > 1 ? 's' : ''} × ${data.guilds.length} serveur${data.guilds.length > 1 ? 's' : ''}`}>

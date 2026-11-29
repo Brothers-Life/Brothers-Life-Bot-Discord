@@ -81,6 +81,7 @@ export function registerMemberRoutes(app, { core }) {
 	app.get('/api/staff-roles', { config: { permission: 'ranks.view' } }, async () => {
 		const guilds = await staffSync.overview();
 		return {
+			orderRoles: await staffSync.orderEnabled(),
 			ranks: (await ranks.list()).map(({ id, name, level, color }) => ({ id, name, level, color })),
 			guilds: await Promise.all(guilds.map(async g => ({ ...g, roles: await executor.listRoles(g.id) }))),
 		};
@@ -96,6 +97,11 @@ export function registerMemberRoutes(app, { core }) {
 		await staffSync.setLinks(request.actor, request.params.rankId, request.params.guildId, request.body.roleIds);
 		return { ok: true };
 	});
+
+	app.put('/api/staff-roles/order', {
+		config: { permission: 'ranks.manage' },
+		schema: { body: { type: 'object', required: ['enabled'], properties: { enabled: { type: 'boolean' } } } },
+	}, async request => ({ orderRoles: await staffSync.setOrderEnabled(request.actor, request.body.enabled) }));
 
 	app.post('/api/staff-roles/link-by-name', { config: { permission: 'ranks.manage' } }, async (request) => {
 		return core.roleImport.linkByName(request.actor);

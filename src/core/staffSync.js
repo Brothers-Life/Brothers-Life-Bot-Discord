@@ -19,6 +19,8 @@ export function roleArrangement(all, block, free = []) {
 }
 
 const COPIED_KEY = 'staffSync.copiedRoles';
+// Off unless the staff turns it on: the bot gives and removes the roles, but leaves their order alone
+export const ORDER_KEY = 'staffSync.orderRoles';
 
 // How long role moves on a server are taken for the bot's own (it just put the network roles in order there)
 const OWN_MOVE_MS = 20_000;
@@ -119,6 +121,7 @@ export function createStaffSync({ db, network, ranks, audit, executor, settings,
 	// by the automatic syncs: trying again at every change only filled the logs and Discord's quota.
 	const orderRefused = new Map();
 	async function alignRoles(guildId, { automatic = false } = {}) {
+		if (!await settings.get(ORDER_KEY, false)) return null;
 		const name = (await network.find(guildId))?.name ?? guildId;
 		if (automatic && (orderRefused.get(guildId) ?? 0) > now()) return null;
 		try {
@@ -313,6 +316,17 @@ export function createStaffSync({ db, network, ranks, audit, executor, settings,
 			// The bot's own reordering comes back as "role moved" events: they ask for nothing
 			if ((ownMoves.get(guildId) ?? 0) > now()) return;
 			schedule({ order: guildId === mainId ? await satelliteIds() : [guildId] });
+		},
+
+		// Does the bot put the network roles in order on the servers? (off by default)
+		orderEnabled: async () => Boolean(await settings.get(ORDER_KEY, false)),
+		async setOrderEnabled(actor, enabled) {
+			if (!actor.can('ranks.manage')) throw new ForbiddenError('Permission manquante : ranks.manage');
+			await settings.set(ORDER_KEY, Boolean(enabled));
+			orderRefused.clear();
+			await audit.record({ actorId: actor.id, source: actor.source ?? 'panel', action: 'staff_sync.order_setting', target: null, details: { enabled: Boolean(enabled) } });
+			if (enabled) schedule({ all: true });
+			return Boolean(enabled);
 		},
 
 		// Links of every rank on every server (main server links = roles that grant the rank)

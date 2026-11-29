@@ -8,6 +8,7 @@ const names = list => list.map(r => r.name);
 
 async function setup() {
 	const ctx = await withNetwork();
+	await ctx.core.settings.set('staffSync.orderRoles', true);
 	const { core, owner, executor } = ctx;
 	await core.network.activate(owner, OTHER);
 	executor.roles.set(MAIN, [role('800000000000000001', { name: 'Admin' }), role('800000000000000002', { name: 'Modo' }), role('800000000000000003', { name: 'Helper' }), role('800000000000000004', { name: 'Joueur' })]);
@@ -126,4 +127,20 @@ test('copied roles join the block in the order of the main server, and stay ther
 
 	const back = await core.staffSync.copyRoles(owner, { from: OTHER, to: MAIN, roleIds: [executor.roles.get(OTHER)[2].id] });
 	assert.equal(back.order, null, 'nothing is moved on the main server');
+});
+
+test('the bot leaves the order of the roles alone unless it is asked to keep it', async () => {
+	const { core, executor, owner } = await setup();
+	await core.staffSync.flush();
+	assert.equal(await core.staffSync.orderEnabled(), true, 'turned on by the setup of these tests');
+	await assert.rejects(core.staffSync.setOrderEnabled({ id: '1', can: () => false }, false), /ranks\.manage/);
+	await core.staffSync.setOrderEnabled(owner, false);
+	// Network roles out of order: nothing is moved, by a full sync or after a role moved by hand
+	executor.roles.set(OTHER, [...executor.roles.get(OTHER) ?? []].reverse());
+	executor.roleMoves.length = 0;
+	assert.deepEqual((await core.staffSync.syncAll()).order, []);
+	await core.staffSync.roleChanged(OTHER, { moved: true });
+	await core.staffSync.flush();
+	assert.deepEqual(executor.roleMoves, []);
+	assert.equal(await core.staffSync.orderEnabled(), false);
 });

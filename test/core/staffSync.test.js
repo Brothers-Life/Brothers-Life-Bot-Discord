@@ -10,6 +10,7 @@ const HELPER_OTHER = '810000000000000002';
 
 async function setup() {
 	const ctx = await withNetwork();
+	await ctx.core.settings.set('staffSync.orderRoles', true);
 	const { core, owner, executor } = ctx;
 	await core.network.activate(owner, OTHER);
 	executor.roles.set(OTHER, [
@@ -169,6 +170,7 @@ test('members: the whole network by default, one entry per person, sorted and pa
 
 test('same name: a staff role held on the main server is given on every server that has a role of that name', async () => {
 	const ctx = await withNetwork();
+	await ctx.core.settings.set('staffSync.orderRoles', true);
 	const { core, owner, executor } = ctx;
 	await core.network.activate(owner, OTHER);
 	const FONDA_MAIN = '800000000000000005';
@@ -199,6 +201,7 @@ test('same name: a staff role held on the main server is given on every server t
 
 test('same name: never a role above the bot, nor one with admin rights when the main role has none, nor a rank without sync', async () => {
 	const ctx = await withNetwork();
+	await ctx.core.settings.set('staffSync.orderRoles', true);
 	const { core, owner, executor } = ctx;
 	await core.network.activate(owner, OTHER);
 	executor.roles.set(MAIN, [{ id: '800000000000000005', name: 'Modo', editable: true }, { id: '800000000000000007', name: 'Helper', editable: true }, { id: '800000000000000008', name: 'Event', editable: true }]);

@@ -204,6 +204,7 @@ const TITLES = {
 	'feedback.reject_review': 'Suggestion refusée à la relecture',
 	'feedback.status': 'Statut d’une suggestion ou d’un bug',
 	'feedback.delete': 'Suggestion ou bug supprimé',
+	'staff_sync.order_setting': 'Rangement des rôles par le bot activé ou désactivé',
 	'recruitment.position': 'Poste de recrutement enregistré',
 	'recruitment.position_delete': 'Poste de recrutement supprimé',
 	'recruitment.open': 'Candidatures ouvertes pour un poste',

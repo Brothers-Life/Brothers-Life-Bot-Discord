@@ -7,6 +7,7 @@ const role = (id, name, extra = {}) => ({ id, name, color: '#e67e22', position: 
 
 async function setup() {
 	const ctx = await withNetwork();
+	await ctx.core.settings.set('staffSync.orderRoles', true);
 	const { core, owner, executor } = ctx;
 	await core.network.activate(owner, OTHER);
 	executor.roles.set(MAIN, [
