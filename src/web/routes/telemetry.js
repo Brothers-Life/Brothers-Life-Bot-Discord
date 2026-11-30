@@ -129,6 +129,10 @@ export function registerTelemetryRoutes(app, { core }) {
 		socket.on('close', () => void finish('La personne qui regardait a fermé la vue.'));
 		socket.on('error', () => undefined);
 		socket.on('message', () => undefined);
+		// Nothing travels while the game is awaited: a proxy would cut a silent connection
+		timers.push(setInterval(() => {
+			if (socket.readyState === 1) socket.ping();
+		}, 10_000));
 		try {
 			await screen.assertViewer(id, request.actor.id);
 			stops.push(await screen.bus.subscribe(`${id}:v`, (chunk) => {

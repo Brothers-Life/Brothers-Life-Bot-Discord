@@ -24,8 +24,11 @@ function useScreenStream(cid: string, video: React.RefObject<HTMLVideoElement | 
     let objectUrl = ''
     const queue: ArrayBuffer[] = []
 
+    // The first reason is the real one: the socket closing right after must not replace it
+    let done = false
     const fail = (text: string, next: Phase = 'error') => {
-      if (stopped) return
+      if (stopped || done) return
+      done = true
       setMessage(text)
       setPhase(next)
     }
@@ -109,7 +112,7 @@ function useScreenStream(cid: string, video: React.RefObject<HTMLVideoElement | 
         if (control.type === 'end') fail(control.reason || 'La vue est terminée.', 'ended')
         if (control.type === 'error') fail(control.reason || 'La vue a échoué.')
       }
-      socket.onclose = () => fail('La liaison avec le panel s’est coupée.', 'ended')
+      socket.onclose = event => fail(`La liaison avec le panel s’est coupée sans explication (code ${event.code}). Relance la vue.`, 'ended')
     })()
 
     return () => {
