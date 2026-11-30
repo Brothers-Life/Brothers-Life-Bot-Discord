@@ -20,6 +20,12 @@ const boardProperties = {
 	name: { type: 'string', maxLength: 100 },
 	guildId: snowflake,
 	channelId: snowflake,
+	// Every place the message is posted in (one channel per line); replaces guildId + channelId when given
+	targets: {
+		type: 'array',
+		maxItems: 50,
+		items: { type: 'object', required: ['guildId', 'channelId'], properties: { guildId: snowflake, channelId: snowflake }, additionalProperties: false },
+	},
 	enabled: { type: 'boolean' },
 	payload: { type: 'object' },
 	line: { type: 'string', maxLength: 400 },
@@ -50,7 +56,8 @@ const categoryBody = {
 		imageUrl: { anyOf: [{ type: 'null' }, { type: 'string', maxLength: 500 }] },
 	},
 };
-const boardBody = { type: 'object', required: ['name', 'guildId', 'channelId'], properties: boardProperties };
+// Either `targets`, or the single guildId + channelId (checked by the service)
+const boardBody = { type: 'object', required: ['name'], properties: boardProperties };
 
 // Links between the servers of the network: invitations of each server and the messages listing them
 export function registerServerLinkRoutes(app, { core }) {

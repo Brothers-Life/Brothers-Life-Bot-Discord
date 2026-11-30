@@ -53,12 +53,16 @@ type Card = { authorName?: string; title?: string; url?: string; description?: s
 type Mosaic = { options: Record<string, unknown>; tiles: { name: string; icon: string | null }[] }
 type CategoryImage = 'tiles' | 'slices' | 'rows' | 'picture' | 'none'
 type ServerImage = 'thumbnail' | 'banner' | 'none'
-type SyncResult = { ok: boolean; error?: string }
+type SyncResult = { ok: boolean; error?: string; busy?: boolean }
+// One place a message is posted in, with what happened there
+type BoardTarget = { guildId: string; channelId: string; messageIds: string[]; error: string | null; syncedAt: number | null }
 type Board = {
   id: number
   name: string
   guildId: string
   channelId: string
+  targets: BoardTarget[]
+  posted: boolean
   enabled: boolean
   payload: { content: string; embed: AnnouncementEmbed }
   layout: Layout
@@ -136,9 +140,13 @@ function ServerLinksPage() {
                         <button type='button' onClick={() => select(b.id)} className={cn('w-full px-4 py-3 text-start transition-colors hover:bg-accent/40', selected === b.id && 'bg-primary/10')}>
                           <div className='flex flex-wrap items-center gap-2 font-medium'>
                             {b.name}
-                            {!b.enabled ? <Pill>Désactivé</Pill> : b.error ? <Pill tone='danger'>Erreur</Pill> : b.messageId ? <Pill tone='success'>En ligne</Pill> : <Pill>Pas encore posté</Pill>}
+                            {!b.enabled ? <Pill>Désactivé</Pill> : b.error ? <Pill tone='danger'>Erreur</Pill> : b.posted ? <Pill tone='success'>En ligne</Pill> : <Pill>Pas encore posté</Pill>}
                           </div>
-                          <div className='text-xs text-muted-foreground'>{g?.name ?? 'Serveur inconnu'} · #{g?.channels.find((c) => c.id === b.channelId)?.name ?? 'salon inconnu'}</div>
+                          <div className='text-xs text-muted-foreground'>
+                            {b.targets.length > 1
+                              ? `${b.targets.length} serveurs : ${b.targets.map((t) => data.targets.find((x) => x.id === t.guildId)?.name ?? 'inconnu').join(', ')}`
+                              : `${g?.name ?? 'Serveur inconnu'} · #${g?.channels.find((c) => c.id === b.channelId)?.name ?? 'salon inconnu'}`}
+                          </div>
                         </button>
                       </li>
                     )
@@ -440,10 +448,11 @@ function CategoryDialog({ draft, onClose, onSaved }: { draft: CategoryDraft; onC
   )
 }
 
+type DraftTarget = { guildId: string; channelId: string | null }
 type Draft = {
   name: string
-  guildId: string
-  channelId: string | null
+  // Where the message is posted: one channel per server (the first one is the server of the preview)
+  targets: DraftTarget[]
   enabled: boolean
   content: string
   embed: AnnouncementEmbed
@@ -469,8 +478,9 @@ function toDraft(b: Board | null, data: Payload): Draft {
   const payload = b?.payload ?? data.defaults.payload
   return {
     name: b?.name ?? '',
-    guildId: b?.guildId ?? data.targets.find((g) => g.isMain)?.id ?? data.targets[0]?.id ?? '',
-    channelId: b?.channelId ?? null,
+    targets: b?.targets.length
+      ? b.targets.map((t) => ({ guildId: t.guildId, channelId: t.channelId }))
+      : [{ guildId: b?.guildId ?? data.targets.find((g) => g.isMain)?.id ?? data.targets[0]?.id ?? '', channelId: b?.channelId ?? null }],
     enabled: b?.enabled ?? true,
     content: payload.content ?? '',
     embed: { ...EMPTY_EMBED, ...payload.embed },
@@ -502,11 +512,21 @@ function BoardEditor({ board, data, manage, onSaved, onDeleted, onDirty }: { boa
   useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
   const [deleting, setDeleting] = useState(false)
   const lineRef = useRef<HTMLTextAreaElement>(null)
-  const guild = data.targets.find((g) => g.id === d.guildId)
+  const first = d.targets[0]
+  const guild = data.targets.find((g) => g.id === first?.guildId)
+  const setTarget = (index: number, patch: Partial<DraftTarget>) => set({ targets: d.targets.map((t, i) => (i === index ? { ...t, ...patch } : t)) })
+  const freeGuilds = data.targets.filter((g) => !d.targets.some((t) => t.guildId === g.id))
+  // In another server, the channel wearing the same name as the first one is the likely choice
+  const sameChannel = (guildId: string) => {
+    const name = guild?.channels.find((c) => c.id === first?.channelId)?.name
+    return data.targets.find((g) => g.id === guildId)?.channels.find((c) => c.name === name && c.canSend !== false)?.id ?? null
+  }
+  const addTargets = (guildIds: string[]) => set({ targets: [...d.targets, ...guildIds.map((guildId) => ({ guildId, channelId: sameChannel(guildId) }))] })
+  const ready = d.targets.length > 0 && d.targets.every((t) => t.guildId && t.channelId)
   const body = () => ({
     name: d.name,
-    guildId: d.guildId,
-    channelId: d.channelId,
+    guildId: first?.guildId ?? '',
+    targets: d.targets,
     enabled: d.enabled,
     payload: { content: d.content, embed: cleanEmbed(d.embed) },
     line: d.line,
@@ -537,16 +557,17 @@ function BoardEditor({ board, data, manage, onSaved, onDeleted, onDirty }: { boa
   const preview = useQuery({
     queryKey: ['server-links-preview', previewBody, data.servers],
     queryFn: () => {
-      const { channelId: _channel, ...rest } = JSON.parse(previewBody)
+      const { targets: _targets, ...rest } = JSON.parse(previewBody)
       return api<Preview>('/server-links/preview', { method: 'POST', body: rest })
     },
-    enabled: manage && Boolean(d.guildId),
+    enabled: manage && Boolean(first?.guildId),
     retry: false,
     placeholderData: (prev) => prev,
   })
 
   const done = (b: Board, label: string) => {
     if (b.result && !b.result.ok) toast.warning(`${label}, mais l’envoi a échoué : ${b.result.error}`)
+    else if (b.result?.busy) toast.warning('Un envoi de ce message est déjà en cours : rien de nouveau n’est parti. Réessaie dans une minute.')
     else toast.success(label)
     qc.invalidateQueries({ queryKey: KEY })
     onSaved(b.id)
@@ -583,19 +604,46 @@ function BoardEditor({ board, data, manage, onSaved, onDeleted, onDirty }: { boa
         )}>
           <div className='grid gap-4 p-4'>
             {board?.error && <Notice tone='danger' title='Dernier envoi en échec'>{board.error}</Notice>}
-            <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-3'>
-              <div className='grid gap-1.5'>
-                <Label htmlFor='sl-name'>Nom interne</Label>
-                <Input id='sl-name' value={d.name} maxLength={100} disabled={!manage} placeholder='Nos autres serveurs' onChange={(e) => set({ name: e.target.value })} />
+            <div className='grid gap-1.5 sm:max-w-sm'>
+              <Label htmlFor='sl-name'>Nom interne</Label>
+              <Input id='sl-name' value={d.name} maxLength={100} disabled={!manage} placeholder='Nos autres serveurs' onChange={(e) => set({ name: e.target.value })} />
+            </div>
+            <div className='grid gap-2'>
+              <div>
+                <Label>Publié dans</Label>
+                <p className='text-xs text-muted-foreground'>Un salon par serveur. Chaque serveur reçoit le même message, avec les liens des autres serveurs (jamais le sien, sauf si tu le demandes plus bas).</p>
               </div>
-              <div className='grid gap-1.5'>
-                <Label>Serveur</Label>
-                <Select value={d.guildId} disabled={!manage} onValueChange={(v) => set({ guildId: v, channelId: null })}>
-                  <SelectTrigger><SelectValue placeholder='Choisir' /></SelectTrigger>
-                  <SelectContent>{data.targets.map((g) => <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>)}</SelectContent>
-                </Select>
-              </div>
-              <ChannelSelect label='Salon' channels={guild?.channels ?? []} value={d.channelId} disabled={!manage} noneLabel='Choisir' onChange={(id) => set({ channelId: id })} />
+              <ul className='grid gap-2'>
+                {d.targets.map((t, i) => {
+                  const g = data.targets.find((x) => x.id === t.guildId)
+                  const state = board?.targets.find((x) => x.guildId === t.guildId && x.channelId === t.channelId)
+                  return (
+                    <li key={i} className='grid grid-cols-[minmax(0,1fr)] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]'>
+                      <Select value={t.guildId} disabled={!manage} onValueChange={(v) => setTarget(i, { guildId: v, channelId: i === 0 ? null : sameChannel(v) })}>
+                        <SelectTrigger aria-label='Serveur'><SelectValue placeholder='Choisir un serveur' /></SelectTrigger>
+                        <SelectContent>
+                          {data.targets.filter((x) => x.id === t.guildId || !d.targets.some((o) => o.guildId === x.id)).map((x) => <SelectItem key={x.id} value={x.id}>{x.name}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                      <ChannelSelect label='Salon' channels={g?.channels ?? []} value={t.channelId} disabled={!manage} noneLabel='Choisir un salon' onChange={(id) => setTarget(i, { channelId: id })} />
+                      <div className='flex items-center justify-between gap-2'>
+                        {state?.error ? <Pill tone='danger'>Erreur</Pill> : state?.messageIds.length ? <Pill tone='success'>En ligne</Pill> : <Pill>Pas encore posté</Pill>}
+                        {manage && d.targets.length > 1 && (
+                          <Button size='sm' variant='danger-ghost' aria-label={`Retirer ${g?.name ?? 'ce serveur'}`} onClick={() => set({ targets: d.targets.filter((_, j) => j !== i) })}><Trash2 /></Button>
+                        )}
+                      </div>
+                      {state?.error && <p className='text-xs text-destructive sm:col-span-3'>{g?.name ?? 'Serveur'} : {state.error}</p>}
+                    </li>
+                  )
+                })}
+              </ul>
+              {manage && freeGuilds.length > 0 && (
+                <div className='flex flex-wrap gap-2'>
+                  <Button size='sm' variant='outline' onClick={() => addTargets([freeGuilds[0].id])}><Plus /> Ajouter un serveur</Button>
+                  {freeGuilds.length > 1 && <Button size='sm' variant='outline' onClick={() => addTargets(freeGuilds.map((g) => g.id))}><Copy /> Ajouter tous les serveurs ({freeGuilds.length})</Button>}
+                </div>
+              )}
+              {d.targets.some((t) => !t.channelId) && <p className='text-xs text-warning'>Choisis un salon pour chaque serveur (ou retire la ligne) avant de publier.</p>}
             </div>
             <label className='flex items-center gap-2 text-sm'><Switch checked={d.enabled} disabled={!manage} onCheckedChange={(v) => set({ enabled: v })} /> Message actif (désactivé : il est retiré du salon)</label>
             {board?.syncedAt && <div className='text-xs text-muted-foreground'>Dernière vérification {ago(board.syncedAt)}</div>}
@@ -740,14 +788,14 @@ function BoardEditor({ board, data, manage, onSaved, onDeleted, onDirty }: { boa
 
         {manage && (
           <div className='flex justify-end'>
-            <Button disabled={!d.name.trim() || !d.guildId || !d.channelId || save.isPending || (Boolean(board) && !dirty)} onClick={() => save.mutate()}>
-              {board ? <><Save /> Enregistrer et mettre à jour</> : <><Send /> Publier dans #{guild?.channels.find((c) => c.id === d.channelId)?.name ?? '…'}</>}
+            <Button disabled={!d.name.trim() || !ready || save.isPending || (Boolean(board) && !dirty)} onClick={() => save.mutate()}>
+              {board ? <><Save /> Enregistrer et mettre à jour</> : d.targets.length > 1 ? <><Send /> Publier dans {d.targets.length} serveurs</> : <><Send /> Publier dans #{guild?.channels.find((c) => c.id === first?.channelId)?.name ?? '…'}</>}
             </Button>
           </div>
         )}
       </div>
       <div className='xl:sticky xl:top-20 xl:self-start'>
-        <h3 className='mb-2 text-sm font-semibold'>Aperçu</h3>
+        <h3 className='mb-2 text-sm font-semibold'>Aperçu{d.targets.length > 1 && <span className='font-normal text-muted-foreground'> · vu depuis {guild?.name ?? 'le premier serveur'}</span>}</h3>
         {preview.error ? <Notice tone='warning'>{(preview.error as Error).message}</Notice>
           : shown ? (
             <div className='grid gap-2'>

@@ -318,3 +318,68 @@ test('drawn images: style and statistics of a category, one banner per server', 
 	assert.ok(Buffer.isBuffer(await links.image(owner, [{ name: 'Garage', icon: 'http://local/a.png', members: 3 }], { style: 'banner' })));
 	assert.deepEqual(mosaics.at(-1), [{ name: 'Garage', icon: null, description: '', members: 3 }]);
 });
+
+test('one message posted in several servers: each one sees the others', async () => {
+	const { links, owner, executor } = await setup();
+	await links.saveServer(owner, MAIN, { listed: true, label: 'Principal' });
+	await links.saveServer(owner, OTHER, { listed: true, label: 'Second' });
+	const created = await links.create(owner, board({ targets: [{ guildId: MAIN, channelId: C_MAIN }, { guildId: OTHER, channelId: C_OTHER }] }));
+	assert.equal(created.result.ok, true);
+	assert.equal(created.posted, true);
+	assert.deepEqual(created.targets.map(t => [t.guildId, t.channelId, t.messageIds.length]), [[MAIN, C_MAIN, 1], [OTHER, C_OTHER, 1]]);
+	assert.match(only(executor, C_MAIN)[0].embed.description, /Second/);
+	assert.doesNotMatch(only(executor, C_MAIN)[0].embed.description, /Principal/);
+	assert.match(only(executor, C_OTHER)[0].embed.description, /Principal/);
+	assert.doesNotMatch(only(executor, C_OTHER)[0].embed.description, /Second/);
+
+	// Nothing changed: nothing is sent, in any server
+	const calls = executor.calls.length;
+	await links.tick();
+	assert.equal(executor.calls.length, calls);
+
+	// A change reaches every place, edited in place
+	await links.saveServer(owner, OTHER, { listed: true, label: 'Deuxième' });
+	assert.match(only(executor, C_MAIN)[0].embed.description, /Deuxième/);
+	assert.equal(only(executor, C_MAIN).length, 1);
+	assert.equal(only(executor, C_OTHER).length, 1);
+
+	await assert.rejects(links.create(owner, board({ targets: [{ guildId: MAIN, channelId: C_MAIN }, { guildId: MAIN, channelId: C_MAIN }] })), /deux fois/);
+	await assert.rejects(links.create(owner, board({ targets: [{ guildId: MAIN, channelId: C_MAIN }, { guildId: '999999999999999999', channelId: C_OTHER }] })), /réseau/);
+});
+
+test('several servers: one failing never stops the others, removed places are cleaned', async () => {
+	const { links, owner, executor } = await setup();
+	await links.saveServer(owner, MAIN, { listed: true });
+	await links.saveServer(owner, OTHER, { listed: true });
+	executor.failOn.add(C_MAIN);
+	const created = await links.create(owner, board({ targets: [{ guildId: MAIN, channelId: C_MAIN }, { guildId: OTHER, channelId: C_OTHER }] }));
+	assert.equal(created.result.ok, false);
+	assert.match(created.result.error, /Missing Access/);
+	assert.equal(created.posted, false);
+	assert.equal(created.targets[0].error, 'Missing Access');
+	assert.equal(created.targets[1].error, null);
+	assert.equal(only(executor, C_OTHER).length, 1, 'posted in the server that works');
+
+	// The failing place is tried again by the periodic task, the other is left alone
+	executor.failOn.delete(C_MAIN);
+	const before = executor.calls.length;
+	await links.tick();
+	assert.deepEqual(executor.calls.slice(before).map(c => c[1]), [C_MAIN]);
+	const [fixed] = await links.boards();
+	assert.equal(fixed.error, null);
+	assert.equal(fixed.posted, true);
+
+	// A place removed from the board: its message is deleted, the kept one is not posted again
+	const otherId = fixed.targets[1].messageIds[0];
+	const mainId = fixed.targets[0].messageIds[0];
+	const single = await links.update(owner, fixed.id, board({ targets: [{ guildId: MAIN, channelId: C_MAIN }] }));
+	assert.deepEqual(executor.deleted.at(-1), [C_OTHER, otherId]);
+	assert.deepEqual(single.targets.map(t => t.messageIds), [[mainId]]);
+
+	// Added again, then the whole board deleted: every place is cleaned
+	const again = await links.update(owner, fixed.id, board({ targets: [{ guildId: MAIN, channelId: C_MAIN }, { guildId: OTHER, channelId: C_OTHER }] }));
+	assert.equal(again.posted, true);
+	const deleted = executor.deleted.length;
+	await links.remove(owner, fixed.id);
+	assert.deepEqual(executor.deleted.slice(deleted).map(d => d[0]).sort(), [C_MAIN, C_OTHER].sort());
+});

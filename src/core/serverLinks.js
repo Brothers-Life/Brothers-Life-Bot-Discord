@@ -24,6 +24,7 @@ const MAX_DESCRIPTION = 4096;
 const IMAGE_URL = /^https:\/\/\S{1,480}$/;
 const MAX_MESSAGES = 10;
 const MAX_CATEGORIES = 25;
+const MAX_TARGETS = 50;
 const EMPTY_TEXT = '*Aucun autre serveur pour le moment.*';
 const OTHERS = 'Autres serveurs';
 const CATEGORY_IMAGES = ['tiles', 'slices', 'rows', 'picture', 'none'];
@@ -118,17 +119,61 @@ export function createServerLinks({ db, network, audit, executor, logs, logger =
 		boards: db.prepare('SELECT * FROM server_link_boards ORDER BY id'),
 		board: db.prepare('SELECT * FROM server_link_boards WHERE id = ?'),
 		insertBoard: db.prepare(`
-			INSERT INTO server_link_boards (name, guild_id, channel_id, enabled, config, created_by, created_at, updated_at)
-			VALUES (@name, @guildId, @channelId, @enabled, @config, @by, @at, @at)
+			INSERT INTO server_link_boards (name, guild_id, channel_id, enabled, config, targets, created_by, created_at, updated_at)
+			VALUES (@name, @guildId, @channelId, @enabled, @config, @targets, @by, @at, @at)
 		`),
 		updateBoard: db.prepare('UPDATE server_link_boards SET name = @name, guild_id = @guildId, channel_id = @channelId, enabled = @enabled, config = @config, updated_at = @at WHERE id = @id'),
-		moved: db.prepare('UPDATE server_link_boards SET discord_id = NULL, extra_ids = \'[]\', last_hash = NULL WHERE id = ?'),
+		state: db.prepare('UPDATE server_link_boards SET discord_id = @discordId, extra_ids = @extraIds, last_hash = @hash, last_error = @error, synced_at = @syncedAt, targets = @targets WHERE id = @id'),
 		removeBoard: db.prepare('DELETE FROM server_link_boards WHERE id = ?'),
 		claim: db.prepare('UPDATE server_link_boards SET syncing_at = ? WHERE id = ? AND (syncing_at IS NULL OR syncing_at < ?)'),
-		done: db.prepare('UPDATE server_link_boards SET discord_id = ?, extra_ids = ?, last_hash = ?, last_error = NULL, synced_at = ?, syncing_at = NULL WHERE id = ?'),
-		failed: db.prepare('UPDATE server_link_boards SET last_error = ?, synced_at = ?, syncing_at = NULL WHERE id = ?'),
+		touch: db.prepare('UPDATE server_link_boards SET syncing_at = ? WHERE id = ?'),
 		release: db.prepare('UPDATE server_link_boards SET syncing_at = NULL WHERE id = ?'),
 	};
+
+	// Where a board is posted and what is there. The first place lives in the columns of the board, the
+	// others in `targets`: [{ guildId, channelId, ids, hash, error, syncedAt }]
+	const freshState = target => ({ guildId: target.guildId, channelId: target.channelId, ids: [], hash: null, error: null, syncedAt: null });
+	function statesOf(row) {
+		let others = [];
+		try {
+			others = JSON.parse(row.targets ?? '[]');
+		}
+		catch {
+			others = [];
+		}
+		return [
+			{
+				guildId: row.guild_id,
+				channelId: row.channel_id,
+				ids: [row.discord_id, ...JSON.parse(row.extra_ids ?? '[]')].filter(Boolean),
+				hash: row.last_hash ?? null,
+				error: row.last_error ?? null,
+				syncedAt: row.synced_at ?? null,
+			},
+			...(Array.isArray(others) ? others : []).filter(t => SNOWFLAKE.test(t?.guildId ?? '') && SNOWFLAKE.test(t?.channelId ?? '')).map(t => ({
+				guildId: t.guildId,
+				channelId: t.channelId,
+				ids: (Array.isArray(t.ids) ? t.ids : []).filter(Boolean).map(String),
+				hash: t.hash ?? null,
+				error: t.error ?? null,
+				syncedAt: t.syncedAt ?? null,
+			})),
+		];
+	}
+	async function saveStates(id, [first, ...others]) {
+		await q.state.run({
+			id,
+			discordId: first.ids[0] ?? null,
+			extraIds: JSON.stringify(first.ids.slice(1)),
+			hash: first.hash,
+			error: first.error,
+			syncedAt: first.syncedAt,
+			targets: JSON.stringify(others),
+		});
+	}
+	// One sending at a time per board (panel, periodic task, several copies of the API)
+	const claim = async id => (await q.claim.run(now(), id, now() - SYNC_LOCK_MS)).changes > 0;
+	const BUSY = 'Ce message est en cours d’envoi sur Discord : réessaie dans un instant.';
 
 	function need(actor) {
 		if (!actor.can('serverlinks.manage')) throw new ForbiddenError('Permission manquante : serverlinks.manage');
@@ -186,29 +231,36 @@ export function createServerLinks({ db, network, audit, executor, logs, logger =
 	}
 
 	function toBoard(row) {
-		const extraIds = JSON.parse(row.extra_ids ?? '[]');
+		const states = statesOf(row);
+		const failing = states.find(s => s.error);
 		return {
 			id: row.id,
 			name: row.name,
+			// The first place, kept for what only knows one (older API clients)
 			guildId: row.guild_id,
 			channelId: row.channel_id,
+			// Every place the message is posted in, with what happened there
+			targets: states.map(s => ({ guildId: s.guildId, channelId: s.channelId, messageIds: s.ids, error: s.error, syncedAt: s.syncedAt })),
 			enabled: row.enabled === 1,
 			...normalizeBoardConfig(JSON.parse(row.config)),
-			messageId: row.discord_id,
-			messageIds: [row.discord_id, ...extraIds].filter(Boolean),
-			error: row.last_error,
-			syncedAt: row.synced_at,
+			messageId: states[0].ids[0] ?? null,
+			messageIds: states[0].ids,
+			// Posted everywhere it should be
+			posted: states.every(s => s.ids.length > 0),
+			error: failing?.error ?? null,
+			syncedAt: states.reduce((latest, s) => Math.max(latest, s.syncedAt ?? 0), 0) || null,
 			createdBy: row.created_by,
 			createdAt: row.created_at,
 			updatedAt: row.updated_at,
 		};
 	}
 
-	async function getOrThrow(id) {
+	async function rowOrThrow(id) {
 		const row = await q.board.get(id);
 		if (!row) throw new NotFoundError('Message introuvable.');
-		return toBoard(row);
+		return row;
 	}
+	const getOrThrow = async id => toBoard(await rowOrThrow(id));
 
 	// A listed server in automatic mode without invitation gets one (permanent, reused when it already exists)
 	async function ensureInvite(server) {
@@ -373,32 +425,66 @@ export function createServerLinks({ db, network, audit, executor, logs, logger =
 		return Boolean(e?.enabled && (e.title || e.description || e.fields?.length || e.imageUrl || e.authorName));
 	}
 
-	// Posts or edits the messages of a board; only a real change reaches Discord
-	async function sync(board, { force = false, list = null, cats = null } = {}) {
-		if (!board.enabled) return { id: board.id, ok: true, skipped: true };
-		if (!(await q.claim.run(now(), board.id, now() - SYNC_LOCK_MS)).changes) return { id: board.id, ok: true, busy: true };
+	// Posts or edits the messages of a board in one of its places; `state` is updated with what happened.
+	// Each server sees the others: the message is rendered for the server it is posted in.
+	async function syncTarget(board, state, { force, list, cats }) {
+		const ids = [];
+		const place = { guildId: state.guildId, channelId: state.channelId };
 		try {
-			if ((await network.find(board.guildId))?.status !== 'active') throw new Error('Ce serveur ne fait plus partie du réseau.');
-			const { messages, buttons } = await render(board, board.guildId, list ?? await servers(), cats ?? await categories());
+			if ((await network.find(state.guildId))?.status !== 'active') throw new Error('Ce serveur ne fait plus partie du réseau.');
+			const { messages, buttons } = await render(board, state.guildId, list, cats);
 			const h = hash({ messages, buttons });
-			if (!force && h === (await q.board.get(board.id))?.last_hash && board.messageId) {
-				await q.release.run(board.id);
-				return { id: board.id, ok: true, unchanged: true };
-			}
-			const ids = [];
+			if (!force && h === state.hash && state.ids.length) return { ...place, ok: true, unchanged: true };
 			for (const [index, message] of messages.entries()) {
 				// The buttons go under the last message, below every server
 				const options = { repost: board.repost, buttons: index === messages.length - 1 ? buttons : [] };
-				ids.push(await executor.upsertMessage(board.channelId, board.messageIds[index] ?? null, await withMosaics(message), options));
+				ids.push(await executor.upsertMessage(state.channelId, state.ids[index] ?? null, await withMosaics(message), options));
 			}
-			for (const surplus of board.messageIds.slice(messages.length)) await executor.deleteMessage(board.channelId, surplus).catch(() => null);
-			await q.done.run(ids[0], JSON.stringify(ids.slice(1)), h, now(), board.id);
-			return { id: board.id, ok: true };
+			for (const surplus of state.ids.slice(messages.length)) await executor.deleteMessage(state.channelId, surplus).catch(() => null);
+			Object.assign(state, { ids, hash: h, error: null, syncedAt: now() });
+			return { ...place, ok: true };
 		}
 		catch (error) {
-			await q.failed.run(error.message ?? String(error), now(), board.id);
+			const message = error.message ?? String(error);
+			// What was already posted is remembered (the next try edits it instead of posting it twice), and
+			// no hash is kept: the next round tries again even if nothing changed
+			Object.assign(state, { ids: [...ids, ...state.ids.slice(ids.length)], hash: null, error: message, syncedAt: now() });
+			logger.warn(`Server links: board #${board.id} in ${state.guildId}:`, message);
+			return { ...place, ok: false, error: message };
+		}
+	}
+
+	// Posts or edits the messages of a board everywhere it goes; only a real change reaches Discord.
+	// A place that fails never stops the others.
+	async function sync(board, { force = false, list = null, cats = null } = {}) {
+		if (!board.enabled) return { id: board.id, ok: true, skipped: true };
+		if (!await claim(board.id)) return { id: board.id, ok: true, busy: true };
+		try {
+			// Read again under the lock: the board given by the caller may be older than the last sending
+			const row = await q.board.get(board.id);
+			if (!row) return { id: board.id, ok: true, skipped: true };
+			const states = statesOf(row);
+			const context = { force, list: list ?? await servers(), cats: cats ?? await categories() };
+			const targets = [];
+			for (const state of states) {
+				// Many places with drawn images take time: the lock is renewed, the progress saved as it goes
+				await q.touch.run(now(), board.id);
+				const result = await syncTarget(board, state, context);
+				targets.push(result);
+				if (!result.unchanged) await saveStates(board.id, states);
+			}
+			const failed = targets.filter(t => !t.ok);
+			if (!failed.length) return { id: board.id, ok: true, targets, ...(targets.every(t => t.unchanged) ? { unchanged: true } : {}) };
+			const nameOf = guildId => context.list.find(s => s.guildId === guildId)?.name ?? guildId;
+			const error = states.length === 1 ? failed[0].error : failed.map(t => `${nameOf(t.guildId)} : ${t.error}`).join(' · ').slice(0, 500);
+			return { id: board.id, ok: false, error, targets };
+		}
+		catch (error) {
 			logger.warn(`Server links: board #${board.id}:`, error.message);
 			return { id: board.id, ok: false, error: error.message ?? String(error) };
+		}
+		finally {
+			await q.release.run(board.id).catch(() => undefined);
 		}
 	}
 
@@ -429,16 +515,28 @@ export function createServerLinks({ db, network, audit, executor, logs, logger =
 		return results;
 	}
 
-	async function deleteMessages(board) {
-		for (const id of board.messageIds) await executor.deleteMessage(board.channelId, id).catch(() => null);
+	async function deleteMessages(states) {
+		for (const state of states) {
+			for (const id of state.ids) await executor.deleteMessage(state.channelId, id).catch(() => null);
+		}
 	}
 
+	// `targets`: [{ guildId, channelId }], every place the message is posted in (one channel per line);
+	// without it, the single `guildId` + `channelId` of the first versions
 	async function validateBoard(input) {
 		const name = text(input.name, 100);
 		if (!name) throw new ValidationError('Le nom fait 1 à 100 caractères.');
-		if (!SNOWFLAKE.test(input.guildId) || !SNOWFLAKE.test(input.channelId)) throw new ValidationError('Choisis le serveur et le salon du message.');
-		if ((await network.find(input.guildId))?.status !== 'active') throw new ValidationError('Ce serveur ne fait pas partie du réseau.');
-		return { name, guildId: input.guildId, channelId: input.channelId, enabled: input.enabled === false ? 0 : 1, config: JSON.stringify(normalizeBoardConfig(input)) };
+		const wanted = Array.isArray(input.targets) && input.targets.length ? input.targets : [{ guildId: input.guildId, channelId: input.channelId }];
+		if (wanted.length > MAX_TARGETS) throw new ValidationError(`${MAX_TARGETS} salons au maximum pour un message.`);
+		const targets = [];
+		for (const target of wanted) {
+			if (!SNOWFLAKE.test(target?.guildId ?? '') || !SNOWFLAKE.test(target?.channelId ?? '')) throw new ValidationError('Choisis le serveur et le salon de chaque envoi.');
+			if (targets.some(t => t.channelId === target.channelId)) throw new ValidationError('Le même salon est choisi deux fois.');
+			const guild = await network.find(target.guildId);
+			if (guild?.status !== 'active') throw new ValidationError(`${guild?.name ?? 'Un serveur choisi'} ne fait pas partie du réseau.`);
+			targets.push({ guildId: target.guildId, channelId: target.channelId });
+		}
+		return { name, guildId: targets[0].guildId, channelId: targets[0].channelId, enabled: input.enabled === false ? 0 : 1, config: JSON.stringify(normalizeBoardConfig(input)), targets };
 	}
 
 	function validateCategory(input = {}) {
@@ -624,24 +722,33 @@ export function createServerLinks({ db, network, audit, executor, logs, logger =
 
 		async create(actor, input) {
 			need(actor);
-			const values = await validateBoard(input);
-			const id = Number((await q.insertBoard.run({ ...values, by: actor.id, at: now() })).lastInsertRowid);
-			await record(actor, 'serverlinks.create', id, { name: values.name }, values.guildId);
+			const { targets, ...values } = await validateBoard(input);
+			const id = Number((await q.insertBoard.run({ ...values, targets: JSON.stringify(targets.slice(1).map(freshState)), by: actor.id, at: now() })).lastInsertRowid);
+			await record(actor, 'serverlinks.create', id, { name: values.name, servers: targets.length }, values.guildId);
 			const result = await sync(await getOrThrow(id), { force: true });
 			return { ...await getOrThrow(id), result };
 		},
 
 		async update(actor, id, input) {
 			need(actor);
-			const before = await getOrThrow(id);
-			const values = await validateBoard(input);
-			await q.updateBoard.run({ ...values, id, at: now() });
-			// Another channel, or turned off: the old messages are removed
-			if (before.channelId !== values.channelId || !values.enabled) {
-				await deleteMessages(before);
-				await q.moved.run(id);
+			await rowOrThrow(id);
+			const { targets, ...values } = await validateBoard(input);
+			// Not while it is being posted: the sending would write back the places it started with
+			if (!await claim(id)) throw new ValidationError(BUSY);
+			try {
+				const before = statesOf(await rowOrThrow(id));
+				// A place keeps its messages while its channel stays; the others (removed, moved to another
+				// channel, or everything when the board is turned off) are deleted from Discord
+				const kept = target => (values.enabled ? before.find(s => s.channelId === target.channelId) : null);
+				const next = targets.map(target => ({ ...(kept(target) ?? freshState(target)), guildId: target.guildId }));
+				await deleteMessages(before.filter(s => !next.some(n => n.channelId === s.channelId && n.ids === s.ids)));
+				await q.updateBoard.run({ ...values, id, at: now() });
+				await saveStates(id, next);
 			}
-			await record(actor, 'serverlinks.update', id, { name: values.name }, values.guildId);
+			finally {
+				await q.release.run(id);
+			}
+			await record(actor, 'serverlinks.update', id, { name: values.name, servers: targets.length }, values.guildId);
 			const result = await sync(await getOrThrow(id));
 			return { ...await getOrThrow(id), result };
 		},
@@ -658,7 +765,9 @@ export function createServerLinks({ db, network, audit, executor, logs, logger =
 		async remove(actor, id, { deleteMessage = true } = {}) {
 			need(actor);
 			const board = await getOrThrow(id);
-			if (deleteMessage) await deleteMessages(board);
+			// A sending in progress would leave messages nobody knows about
+			if (!await claim(id)) throw new ValidationError(BUSY);
+			if (deleteMessage) await deleteMessages(statesOf(await rowOrThrow(id)));
 			await q.removeBoard.run(id);
 			await record(actor, 'serverlinks.delete', id, { name: board.name }, board.guildId);
 		},
