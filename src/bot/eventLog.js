@@ -139,7 +139,10 @@ const BADGES = {
 };
 
 export async function memberJoined(member) {
-	const invite = await findUsedInvite(member.guild).catch(() => null);
+	const used = await findUsedInvite(member.guild).catch(() => null);
+	// A personal link (/invitation creer) is created by the bot: the inviter is the member it was made for
+	const owner = used && !used.vanity ? await member.guild.client.core.invites.ownerOf(member.guild.id, used.code).catch(() => null) : null;
+	const invite = owner ? { ...used, inviterId: owner } : used;
 	const ageDays = Math.floor((Date.now() - member.user.createdTimestamp) / 86_400_000);
 	const badges = member.user.flags?.toArray?.().map(f => BADGES[f]).filter(Boolean) ?? [];
 	const fields = [

@@ -1,0 +1,21 @@
+meta {
+  name: POST /invites/contests/:id/end
+  type: http
+  seq: 9
+}
+
+post {
+  url: {{baseUrl}}/api/invites/contests/:id/end
+  body: none
+  auth: inherit
+}
+
+params:path {
+  id: 
+}
+
+docs {
+  Créer / agir — `POST /api/invites/contests/:id/end`
+
+  Permission requise : `invites.manage`
+}

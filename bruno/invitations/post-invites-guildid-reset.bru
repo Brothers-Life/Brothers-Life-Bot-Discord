@@ -1,0 +1,21 @@
+meta {
+  name: POST /invites/:guildId/reset
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/invites/:guildId/reset
+  body: none
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+docs {
+  Créer / agir — `POST /api/invites/:guildId/reset`
+
+  Permission requise : `invites.manage`
+}

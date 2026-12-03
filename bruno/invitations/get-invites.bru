@@ -1,0 +1,17 @@
+meta {
+  name: GET /invites
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/invites
+  body: none
+  auth: inherit
+}
+
+docs {
+  Consulter — `GET /api/invites`
+
+  Permission requise : `invites.view`
+}

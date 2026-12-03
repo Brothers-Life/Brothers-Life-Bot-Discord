@@ -1,0 +1,29 @@
+meta {
+  name: GET /invites/:guildId/inviters/:userId
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/api/invites/:guildId/inviters/:userId
+  body: none
+  auth: inherit
+}
+
+params:query {
+  ~kind: 
+}
+
+params:path {
+  guildId: 
+  userId: 
+}
+
+docs {
+  Consulter — `GET /api/invites/:guildId/inviters/:userId`
+
+  Permission requise : `invites.view`
+
+  Paramètres de requête :
+  - `kind` ("all" | "month" | "contest")
+}

@@ -66,6 +66,7 @@ import { createNotifications } from './notifications.js';
 import { createTelemetry } from './telemetry/index.js';
 import { attachNotificationSources } from './notificationSources.js';
 import { createPublicPage } from './publicPage.js';
+import { createInvites } from './invites.js';
 import { definePermission } from './permissions.js';
 
 definePermission('members.view', { label: 'Rechercher des membres sur le réseau', category: 'Membres' });
@@ -128,6 +129,9 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 	const voiceRooms = createVoiceRooms({ db, network, audit, executor, logger });
 	const liveMessages = createLiveMessages({ db, network, audit, executor, stats, variables, logger });
 	const serverLinks = createServerLinks({ db, network, audit, executor, logs, variables, logger, mosaic: (tiles, options) => renderMosaic(tiles, { ...options, fetchImpl }) });
+	// Invitation ranking; notifications are created later in this function
+	const invites = createInvites({ db, network, audit, executor, settings, playSeconds: ids => fivemData.playSecondsByDiscord(ids), notify: async n => core.notifications?.push(n), logger });
+	logs.registerCategory('referrals', 'Classement des invitations (réglages, concours, gagnants)');
 	const changelog = createChangelog({ db, network, audit, executor, logger });
 	logs.registerCategory('changelog', 'Changelog publié');
 	const polls = createPolls({ db, network, audit, executor, logger });
@@ -231,7 +235,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 		await network.replay(entry);
 	}
 
-	const core = { db, config, executor, cache, files, variables, settings, audit, network, ranks, logs, sessions, apiKeys, sanctions, sanctionTemplates, music, memberInsights, channelFeatures, verification, embedBuilder, appeals, channelSchedules, archives, meetings, fivemMirror, fivemData, fivemRoles, gameSanctions, restrictions, moderation, events, automod, staffSync, members, tickets, permissionSync, roleImport, announcements, uploads, onboarding, antiraid, stats, voiceRooms, liveMessages, changelog, polls, giveaways, feedback, recruitment, formChats, takeovers, absences, streams, fivem, dms, templates, customCommands, backups, staffActivity, rpEvents, antinuke, fivemEvents, feeds, tebex, serverLinks };
+	const core = { db, config, executor, cache, files, variables, settings, audit, network, ranks, logs, sessions, apiKeys, sanctions, sanctionTemplates, music, memberInsights, channelFeatures, verification, embedBuilder, appeals, channelSchedules, archives, meetings, fivemMirror, fivemData, fivemRoles, gameSanctions, restrictions, moderation, events, automod, staffSync, members, tickets, permissionSync, roleImport, announcements, uploads, onboarding, antiraid, stats, voiceRooms, liveMessages, changelog, polls, giveaways, feedback, recruitment, formChats, takeovers, absences, streams, fivem, dms, templates, customCommands, backups, staffActivity, rpEvents, antinuke, fivemEvents, feeds, tebex, serverLinks, invites };
 	// FiveM telemetry (bl_telemetry): every process works on the database itself, the API takes the batches
 	core.telemetry = createTelemetry({ db, settings, logs, audit, config, logger, fetchImpl, notifications: () => core.notifications });
 	for (const name of BOT_SERVICES) core[name] = shared(name, core[name]);
@@ -239,6 +243,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 
 	// Panel notification center: other features call core.notifications.push({ permission, title, body, url, guildId })
 	core.notifications = createNotifications({ db });
+	core.notifications.registerType('invite_contest', { label: 'Concours d’invitations terminés', permission: 'invites.manage' });
 	attachNotificationSources({ notifications: core.notifications, audit, tickets, network, executor, logger });
 	// Public page (no login); the maintenance block shows only when a fivemEvents service exists
 	core.publicPage = createPublicPage({ settings, audit, network, ranks, executor, fivem: core.fivem, rpEvents, recruitment, logger, maintenance: () => core.fivemEvents?.publicState?.() ?? null });

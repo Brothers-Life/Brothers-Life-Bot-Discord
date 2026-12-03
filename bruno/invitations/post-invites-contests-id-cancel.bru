@@ -1,0 +1,21 @@
+meta {
+  name: POST /invites/contests/:id/cancel
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/api/invites/contests/:id/cancel
+  body: none
+  auth: inherit
+}
+
+params:path {
+  id: 
+}
+
+docs {
+  Créer / agir — `POST /api/invites/contests/:id/cancel`
+
+  Permission requise : `invites.manage`
+}

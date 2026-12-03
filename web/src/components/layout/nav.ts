@@ -212,6 +212,7 @@ export const navSections: NavSection[] = [
       { title: 'Événements RP', url: '/rp-events', icon: CalendarDays, permission: 'rpevents.view' },
       { title: 'Sondages', url: '/polls', icon: Vote, permission: 'polls.view' },
       { title: 'Giveaways', url: '/giveaways', icon: Gift, permission: 'giveaways.view' },
+      { title: 'Invitations', url: '/invites', icon: UserPlus, permission: 'invites.view', keywords: 'inviter invite parrainage classement top concours lien' },
       { title: 'Page publique', url: '/public-page', icon: Globe, permission: 'public.manage', keywords: 'site vitrine statut règlement équipe lien' },
     ],
   },

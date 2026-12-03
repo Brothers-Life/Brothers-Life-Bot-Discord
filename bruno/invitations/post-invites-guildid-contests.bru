@@ -1,0 +1,40 @@
+meta {
+  name: POST /invites/:guildId/contests
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/invites/:guildId/contests
+  body: json
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+body:json {
+  {
+    "name": "name",
+    "prize": "prize",
+    "startsAt": null,
+    "endsAt": 1,
+    "winnersCount": 1,
+    "channelId": null
+  }
+}
+
+docs {
+  Créer / agir — `POST /api/invites/:guildId/contests`
+
+  Permission requise : `invites.manage`
+
+  Corps JSON :
+  - `name` (string) — obligatoire
+  - `prize` (string) — obligatoire
+  - `startsAt` (null | integer)
+  - `endsAt` (integer) — obligatoire
+  - `winnersCount` (integer)
+  - `channelId` (null | string)
+}

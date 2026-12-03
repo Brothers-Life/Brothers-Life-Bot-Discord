@@ -1,0 +1,40 @@
+meta {
+  name: PUT /invites/contests/:id
+  type: http
+  seq: 7
+}
+
+put {
+  url: {{baseUrl}}/api/invites/contests/:id
+  body: json
+  auth: inherit
+}
+
+params:path {
+  id: 
+}
+
+body:json {
+  {
+    "name": "name",
+    "prize": "prize",
+    "startsAt": null,
+    "endsAt": 1,
+    "winnersCount": 1,
+    "channelId": null
+  }
+}
+
+docs {
+  Remplacer — `PUT /api/invites/contests/:id`
+
+  Permission requise : `invites.manage`
+
+  Corps JSON :
+  - `name` (string) — obligatoire
+  - `prize` (string) — obligatoire
+  - `startsAt` (null | integer)
+  - `endsAt` (integer) — obligatoire
+  - `winnersCount` (integer)
+  - `channelId` (null | string)
+}

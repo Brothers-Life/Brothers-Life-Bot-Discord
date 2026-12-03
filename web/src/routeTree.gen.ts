@@ -36,6 +36,7 @@ import { Route as AuthenticatedFivemRouteImport } from './routes/_authenticated/
 import { Route as AuthenticatedFivemEventsRouteImport } from './routes/_authenticated/fivem-events'
 import { Route as AuthenticatedFivemPlayersRouteImport } from './routes/_authenticated/fivem-players'
 import { Route as AuthenticatedGiveawaysRouteImport } from './routes/_authenticated/giveaways'
+import { Route as AuthenticatedInvitesRouteImport } from './routes/_authenticated/invites'
 import { Route as AuthenticatedLogsRouteImport } from './routes/_authenticated/logs'
 import { Route as AuthenticatedMediaRouteImport } from './routes/_authenticated/media'
 import { Route as AuthenticatedMeetingsRouteImport } from './routes/_authenticated/meetings'
@@ -229,6 +230,11 @@ const AuthenticatedFivemPlayersRoute =
 const AuthenticatedGiveawaysRoute = AuthenticatedGiveawaysRouteImport.update({
   id: '/giveaways',
   path: '/giveaways',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedInvitesRoute = AuthenticatedInvitesRouteImport.update({
+  id: '/invites',
+  path: '/invites',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedLogsRoute = AuthenticatedLogsRouteImport.update({
@@ -563,6 +569,7 @@ export interface FileRoutesByFullPath {
   '/fivem-events': typeof AuthenticatedFivemEventsRoute
   '/fivem-players': typeof AuthenticatedFivemPlayersRoute
   '/giveaways': typeof AuthenticatedGiveawaysRoute
+  '/invites': typeof AuthenticatedInvitesRoute
   '/logs': typeof AuthenticatedLogsRoute
   '/media': typeof AuthenticatedMediaRoute
   '/meetings': typeof AuthenticatedMeetingsRoute
@@ -645,6 +652,7 @@ export interface FileRoutesByTo {
   '/fivem-events': typeof AuthenticatedFivemEventsRoute
   '/fivem-players': typeof AuthenticatedFivemPlayersRoute
   '/giveaways': typeof AuthenticatedGiveawaysRoute
+  '/invites': typeof AuthenticatedInvitesRoute
   '/logs': typeof AuthenticatedLogsRoute
   '/media': typeof AuthenticatedMediaRoute
   '/meetings': typeof AuthenticatedMeetingsRoute
@@ -730,6 +738,7 @@ export interface FileRoutesById {
   '/_authenticated/fivem-events': typeof AuthenticatedFivemEventsRoute
   '/_authenticated/fivem-players': typeof AuthenticatedFivemPlayersRoute
   '/_authenticated/giveaways': typeof AuthenticatedGiveawaysRoute
+  '/_authenticated/invites': typeof AuthenticatedInvitesRoute
   '/_authenticated/logs': typeof AuthenticatedLogsRoute
   '/_authenticated/media': typeof AuthenticatedMediaRoute
   '/_authenticated/meetings': typeof AuthenticatedMeetingsRoute
@@ -816,6 +825,7 @@ export interface FileRouteTypes {
     | '/fivem-events'
     | '/fivem-players'
     | '/giveaways'
+    | '/invites'
     | '/logs'
     | '/media'
     | '/meetings'
@@ -898,6 +908,7 @@ export interface FileRouteTypes {
     | '/fivem-events'
     | '/fivem-players'
     | '/giveaways'
+    | '/invites'
     | '/logs'
     | '/media'
     | '/meetings'
@@ -982,6 +993,7 @@ export interface FileRouteTypes {
     | '/_authenticated/fivem-events'
     | '/_authenticated/fivem-players'
     | '/_authenticated/giveaways'
+    | '/_authenticated/invites'
     | '/_authenticated/logs'
     | '/_authenticated/media'
     | '/_authenticated/meetings'
@@ -1235,6 +1247,13 @@ declare module '@tanstack/react-router' {
       path: '/giveaways'
       fullPath: '/giveaways'
       preLoaderRoute: typeof AuthenticatedGiveawaysRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/invites': {
+      id: '/_authenticated/invites'
+      path: '/invites'
+      fullPath: '/invites'
+      preLoaderRoute: typeof AuthenticatedInvitesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/logs': {
@@ -1649,6 +1668,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedFivemEventsRoute: typeof AuthenticatedFivemEventsRoute
   AuthenticatedFivemPlayersRoute: typeof AuthenticatedFivemPlayersRoute
   AuthenticatedGiveawaysRoute: typeof AuthenticatedGiveawaysRoute
+  AuthenticatedInvitesRoute: typeof AuthenticatedInvitesRoute
   AuthenticatedLogsRoute: typeof AuthenticatedLogsRoute
   AuthenticatedMediaRoute: typeof AuthenticatedMediaRoute
   AuthenticatedMeetingsRoute: typeof AuthenticatedMeetingsRoute
@@ -1731,6 +1751,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedFivemEventsRoute: AuthenticatedFivemEventsRoute,
   AuthenticatedFivemPlayersRoute: AuthenticatedFivemPlayersRoute,
   AuthenticatedGiveawaysRoute: AuthenticatedGiveawaysRoute,
+  AuthenticatedInvitesRoute: AuthenticatedInvitesRoute,
   AuthenticatedLogsRoute: AuthenticatedLogsRoute,
   AuthenticatedMediaRoute: AuthenticatedMediaRoute,
   AuthenticatedMeetingsRoute: AuthenticatedMeetingsRoute,

@@ -1,0 +1,25 @@
+meta {
+  name: PUT /invites/:guildId/config
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/api/invites/:guildId/config
+  body: json
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+body:json {
+  {}
+}
+
+docs {
+  Remplacer — `PUT /api/invites/:guildId/config`
+
+  Permission requise : `invites.manage`
+}

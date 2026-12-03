@@ -16,6 +16,8 @@ export function startTasks({ core, every }) {
 		every(60_000, () => core.liveMessages.tick(), 'Live messages failed'),
 		// Links between servers: invitations still valid, servers that joined or left, deleted messages
 		every(10 * 60_000, () => core.serverLinks.tick(), 'Server links failed'),
+		// Invitation ranking: contests starting or ending, monthly winners, departures missed
+		every(60_000, () => core.invites.tick(), 'Invitation ranking failed'),
 		// Scheduled polls to open, open polls reaching their end
 		every(30_000, () => core.polls.tick(), 'Polls failed'),
 		// Giveaways to open, to draw, unclaimed prizes to reroll
