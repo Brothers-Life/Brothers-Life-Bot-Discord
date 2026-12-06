@@ -3,7 +3,7 @@ import { ForbiddenError, NotFoundError, ValidationError } from './errors.js';
 import { normalizePayload, normalizeTargets } from './announcements.js';
 import { fillPayload } from './onboarding.js';
 import { filterWords, passesWords } from './wordFilter.js';
-import { createTokenCache, kickLive, tiktokLive, twitchClips, twitchLive, youtubeChannelId, youtubeLive, youtubeVideos } from './streamProviders.js';
+import { createTokenCache, kickAvatar, kickLive, tiktokLive, twitchClips, twitchLive, twitchUsers, twitchVod, youtubeAvatar, youtubeChannelId, youtubeLive, youtubeVideos } from './streamProviders.js';
 
 definePermission('notifications.view', { label: 'Voir les notifications de streams et vidéos', category: 'Communauté' });
 definePermission('notifications.manage', { label: 'Gérer les notifications de streams et vidéos (et les clés des plateformes)', category: 'Communauté' });
@@ -14,6 +14,10 @@ const CLIPS_EVERY = 5 * 60_000;
 // A clip can reach the Twitch API after a newer one: the recent ones are read again, the history tells which are done
 const CLIP_WINDOW = 30 * 60_000;
 const PER_CHECK = 3;
+// The message of a running live is edited with its fresh numbers and picture
+const REFRESH_EVERY = 5 * 60_000;
+const AVATAR_TTL = 6 * 3_600_000;
+const ENDED_COLOR = '#4f545c';
 const COLORS = { twitch: '#9146ff', youtube: '#ff0000', kick: '#53fc18', tiktok: '#ff0050' };
 export const PLATFORMS = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok' };
 // What each platform can announce. `clip` = Twitch clips and YouTube Shorts
@@ -32,6 +36,37 @@ export function channelUrl(platform, channel) {
 
 export function defaultPayloads(platform) {
 	const color = COLORS[platform];
+	const base = { authorName: '{streamer}', authorIconUrl: '{avatar}', title: '{title}', url: '{url}', imageUrl: '{thumbnail}', footerText: '{platform}', color, timestamp: true };
+	// Twitch and Kick give the game (and its cover); YouTube does not always give the viewers
+	const game = platform === 'twitch' || platform === 'kick';
+	return {
+		live: {
+			content: '🔴 **{streamer}** est en live sur {platform} !',
+			embed: {
+				...base, thumbnailUrl: game ? '{game.image}' : '{avatar}',
+				fields: [
+					...(game ? [{ name: '🎮 Jeu', value: '{game}', inline: true }] : []),
+					...(platform === 'youtube' ? [] : [{ name: '👀 Spectateurs', value: '{viewers}', inline: true }]),
+					{ name: '🕒 Début', value: '{started}', inline: true },
+				],
+			},
+		},
+		video: { content: '📺 Nouvelle vidéo de **{streamer}** !', embed: { ...base } },
+		clip: {
+			content: `🎬 Nouveau ${platform === 'youtube' ? 'Short' : 'clip'} de **{streamer}** !`,
+			embed: { ...base, fields: platform === 'twitch' ? [{ name: '✂️ Clippé par', value: '{clip.auteur}', inline: true }] : [] },
+		},
+	};
+}
+
+// Every platform's default messages, as the panel edits them
+export function streamDefaults() {
+	return Object.fromEntries(Object.keys(PLATFORMS).map(platform => [platform, Object.fromEntries(Object.entries(defaultPayloads(platform)).map(([kind, p]) => [kind, normalizePayload(p)]))]));
+}
+
+// Default messages before the v2.1 look: a subscription still on them gets the new ones
+function legacyPayloads(platform) {
+	const color = COLORS[platform];
 	return {
 		live: { content: '🔴 **{streamer}** est en live !', embed: { title: '{title}', url: '{url}', description: platform === 'tiktok' ? '👀 {viewers} spectateurs' : '🎮 {game}\n👀 {viewers} spectateurs', imageUrl: '{thumbnail}', color, timestamp: true } },
 		video: { content: '📺 Nouvelle vidéo de **{streamer}** !', embed: { title: '{title}', url: '{url}', imageUrl: '{thumbnail}', color, timestamp: true } },
@@ -49,6 +84,46 @@ function withClipPayload(platform, payloads) {
 	return { ...payloads, clip: payloads.clip ?? (platform === 'youtube' ? payloads.video : normalizePayload(defaultPayloads(platform).clip)) };
 }
 
+// Messages never changed in the panel follow the current defaults
+function upgradePayloads(platform, payloads) {
+	const same = (a, b) => JSON.stringify(normalizePayload(a)) === JSON.stringify(normalizePayload(b));
+	const old = legacyPayloads(platform);
+	const fresh = defaultPayloads(platform);
+	const out = {};
+	for (const [kind, payload] of Object.entries(payloads)) {
+		let legacy = false;
+		try {
+			legacy = same(payload, old[kind]) || (kind === 'clip' && platform === 'youtube' && same(payload, old.video));
+		}
+		catch {
+			legacy = false;
+		}
+		out[kind] = legacy ? normalizePayload(fresh[kind]) : payload;
+	}
+	return out;
+}
+
+const HTTPS = /^https:\/\/\S+$/;
+const IMAGE_KEYS = ['authorIconUrl', 'thumbnailUrl', 'imageUrl', 'footerIconUrl'];
+
+// A filled message Discord accepts: a link or picture the platform did not give is dropped, so is an empty field
+function cleanFilled(payload) {
+	const e = { ...payload.embed };
+	for (const key of ['url', ...IMAGE_KEYS]) if (!e[key] || (!HTTPS.test(e[key]) && !e[key].startsWith('attachment://'))) e[key] = null;
+	e.fields = (e.fields ?? []).filter(f => f.name.trim() && f.value.trim());
+	return { ...payload, embed: e };
+}
+
+function pingText(target) {
+	return { everyone: '@everyone', here: '@here', roles: (target.roleIds ?? []).map(id => `<@&${id}>`).join(' ') }[target.ping] ?? '';
+}
+
+function watchButton(platform, kind, url) {
+	if (!HTTPS.test(url ?? '')) return [];
+	const label = { live: 'Regarder le live', video: 'Voir la vidéo', clip: platform === 'youtube' ? 'Voir le Short' : 'Voir le clip' }[kind];
+	return [{ label, url, emoji: { live: '🔴', video: '▶️', clip: '🎬' }[kind] }];
+}
+
 export function normalizeStreamConfig(input = {}) {
 	const role = input.liveRole ?? {};
 	const roles = {};
@@ -60,6 +135,9 @@ export function normalizeStreamConfig(input = {}) {
 		requireWords: filterWords(input.requireWords),
 		excludeWords: filterWords(input.excludeWords),
 		endAction: ['edit', 'delete', 'none'].includes(input.endAction) ? input.endAction : 'edit',
+		// Link button under the message, and the live's message kept up to date while it runs
+		watchButton: input.watchButton !== false,
+		refresh: input.refresh !== false,
 		liveRole: { userId: SNOWFLAKE.test(role.userId ?? '') ? role.userId : null, roleByGuild: roles },
 		// null = same channels as the lives
 		videoTargets: Array.isArray(input.videoTargets) ? normalizeTargets(input.videoTargets.slice(0, 50)) : null,
@@ -82,7 +160,9 @@ function durationText(ms) {
 export function createStreams({ db, network, audit, executor, settings, logs, variables = null, fetchImpl = fetch, logger = console, now = Date.now }) {
 	logs.registerCategory('stream', 'Notifications de streams et vidéos');
 	const token = createTokenCache({ fetchImpl, now });
-	const twitchIds = new Map();
+	const twitchAccounts = new Map();
+	// `${platform}:${channel}` -> { url, at }
+	const avatars = new Map();
 
 	const q = {
 		all: db.prepare('SELECT * FROM stream_subscriptions ORDER BY platform, lower(display_name), id'),
@@ -110,8 +190,9 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 	}
 
 	function toState(row) {
-		if (!row) return { live: false, liveId: null, title: null, game: null, peakViewers: 0, startedAt: null, messages: [], roleHolders: [], lastVideoId: null, lastVideoAt: null, checkedAt: null, error: null };
+		if (!row) return { live: false, liveId: null, title: null, game: null, peakViewers: 0, startedAt: null, messages: [], roleHolders: [], data: {}, lastVideoId: null, lastVideoAt: null, checkedAt: null, error: null };
 		return {
+			data: JSON.parse(row.live_data ?? '{}'),
 			live: row.live_started_at !== null, liveId: row.live_id, title: row.live_title, game: row.live_game, peakViewers: row.peak_viewers, startedAt: row.live_started_at,
 			messages: JSON.parse(row.live_messages), roleHolders: JSON.parse(row.role_holders), lastVideoId: row.last_video_id, lastVideoAt: row.last_video_at,
 			checkedAt: Math.max(row.checked_at ?? 0, row.videos_checked_at ?? 0) || null, error: row.error,
@@ -122,7 +203,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 		if (!row) return null;
 		return {
 			id: row.id, platform: row.platform, channel: row.channel, displayName: row.display_name, targets: JSON.parse(row.targets),
-			payloads: withClipPayload(row.platform, JSON.parse(row.payloads)), config: normalizeStreamConfig(JSON.parse(row.config)), enabled: Boolean(row.enabled),
+			payloads: upgradePayloads(row.platform, withClipPayload(row.platform, JSON.parse(row.payloads))), config: normalizeStreamConfig(JSON.parse(row.config)), enabled: Boolean(row.enabled),
 			createdBy: row.created_by, createdAt: row.created_at, state: toState(await q.state.get(row.id)),
 		};
 	}
@@ -147,42 +228,98 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 
 	const system = { id: 'system', source: 'system' };
 
+	// Picture of the channel's account ('' when the platform does not give it), kept a few hours
+	async function avatarOf(s, data) {
+		if (data.avatar) return data.avatar;
+		const key = `${s.platform}:${s.channel}`;
+		const cached = avatars.get(key);
+		if (cached && now() - cached.at < AVATAR_TTL) return cached.url;
+		let found = '';
+		try {
+			const c = await credentials();
+			if (s.platform === 'twitch' && c.twitch?.clientId && c.twitch?.clientSecret) found = (await twitchUsers({ fetchImpl, token, users: twitchAccounts, ...c.twitch }, [s.channel])).get(s.channel)?.avatar ?? '';
+			if (s.platform === 'kick' && data.userId && c.kick?.clientId && c.kick?.clientSecret) found = await kickAvatar({ fetchImpl, token, ...c.kick }, data.userId);
+			if (s.platform === 'youtube') found = await youtubeAvatar({ fetchImpl }, s.channel);
+		}
+		catch (error) {
+			logger.warn(`Stream avatar of #${s.id} not found:`, error.message);
+		}
+		// A miss is asked again next time
+		if (found) avatars.set(key, { url: found, at: now() });
+		return found;
+	}
+
+	function ownVars(s, data) {
+		const name = data.name || s.displayName;
+		const page = channelUrl(s.platform, s.channel);
+		const avatar = data.avatar ?? '';
+		return {
+			streamer: name, title: data.title, game: data.game || '—', url: data.url, thumbnail: data.thumbnail ?? '', viewers: data.viewers ?? 0,
+			avatar, platform: PLATFORMS[s.platform], channel: page, started: `<t:${Math.floor((data.startedAt ?? data.publishedAt ?? now()) / 1000)}:R>`,
+			// No cover for the game: the channel's picture takes its place
+			'game.image': data.gameImage || avatar,
+			// French names shared with the feed messages
+			'chaine.nom': name, 'chaine.avatar': avatar, 'chaine.lien': page, 'video.titre': data.title, 'video.lien': data.url, 'video.image': data.thumbnail ?? '', 'clip.auteur': data.creator ?? '',
+		};
+	}
+
+	// Message of one kind for one channel, with the common server variables ({server}, {date}…) of its server
+	async function render(s, kind, data, target, servers) {
+		let vars = ownVars(s, data);
+		if (variables) {
+			if (!servers.has(target.guildId)) servers.set(target.guildId, await variables.server(target.guildId).catch(() => ({})));
+			vars = { ...servers.get(target.guildId), ...vars };
+		}
+		return cleanFilled(fillPayload(s.payloads[kind], vars));
+	}
+
+	function buttonsOf(s, kind, data) {
+		return s.config.watchButton ? watchButton(s.platform, kind, data.url) : [];
+	}
+
 	// Message of a live, a video or a clip, sent to the channels of that kind
 	// `logAs`: kind written in the history (`test` for a test)
-	async function notify(s, kind, data, logAs = HISTORY_KINDS[kind] ?? kind) {
-		const own = {
-			streamer: data.name || s.displayName, title: data.title, game: data.game || '—', url: data.url, thumbnail: data.thumbnail, viewers: data.viewers ?? 0,
-			// French names shared with the feed messages
-			'chaine.nom': data.name || s.displayName, 'video.titre': data.title, 'video.lien': data.url, 'video.image': data.thumbnail, 'clip.auteur': data.creator ?? '',
-		};
-		const template = s.payloads[kind];
+	async function notify(s, kind, input, logAs = HISTORY_KINDS[kind] ?? kind) {
+		const data = { ...input, avatar: await avatarOf(s, input) };
 		const servers = new Map();
-		let payload = fillPayload(template, own);
 		const messages = [];
 		for (const target of targetsOf(s, kind)) {
 			try {
-				// Common server variables ({server}, {date}…) of the target's server
-				if (variables) {
-					if (!servers.has(target.guildId)) servers.set(target.guildId, await variables.server(target.guildId).catch(() => ({})));
-					payload = fillPayload(template, { ...servers.get(target.guildId), ...own });
-				}
+				const payload = await render(s, kind, data, target, servers);
 				// A test pings nobody and is not crossposted
 				const sendTo = logAs === 'test' ? { ...target, ping: 'none', roleIds: [], publish: false } : target;
-				messages.push({ channelId: target.channelId, messageId: await executor.sendAnnouncement(target.channelId, payload, sendTo) });
+				messages.push({ channelId: target.channelId, messageId: await executor.sendAnnouncement(target.channelId, payload, sendTo, { buttons: buttonsOf(s, kind, data) }) });
 			}
 			catch (error) {
 				logger.warn(`Stream notification #${s.id} not sent to ${target.channelId}:`, error.message);
 			}
 		}
 		await q.history.run(s.id, logAs, data.title ?? null, data.url ?? null, messages.length, now());
-		return { messages, payload };
+		return { messages, data };
+	}
+
+	// Running live: its message gets the current title, game, viewers and picture (nobody is pinged by an edit)
+	async function refreshLive(s, live) {
+		const data = { ...live, startedAt: s.state.startedAt ?? live.startedAt };
+		data.avatar = s.state.data.avatar || await avatarOf(s, live);
+		const servers = new Map();
+		for (const m of s.state.messages) {
+			const target = s.targets.find(t => t.channelId === m.channelId);
+			if (!target) continue;
+			const payload = await render(s, 'live', data, target, servers);
+			const content = [pingText(target), payload.content].filter(Boolean).join('\n');
+			await executor.upsertMessage(m.channelId, m.messageId, { ...payload, content }, { repost: false, buttons: buttonsOf(s, 'live', data) }).catch(() => null);
+		}
 	}
 
 	async function liveStarted(s, live) {
 		let messages = [];
+		let avatar = '';
 		const shown = s.config.lives && passesWords(s.config, filterText(live));
 		if (shown) {
-			({ messages } = await notify(s, 'live', live));
+			let data;
+			({ messages, data } = await notify(s, 'live', live));
+			avatar = data.avatar;
 			await record(system, 'stream.live', s, { title: live.title, url: live.url });
 		}
 		const holders = [];
@@ -195,27 +332,51 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 		await setState(s.id, {
 			live_id: live.id, live_started_at: live.startedAt ?? now(), live_title: live.title, live_game: live.game, peak_viewers: live.viewers ?? 0,
 			live_messages: JSON.stringify(messages), role_holders: JSON.stringify(holders),
+			live_data: JSON.stringify({ name: live.name || null, url: live.url || null, avatar: avatar || null, userId: live.userId ?? null, refreshedAt: now() }),
 		});
+	}
+
+	// What the live's message becomes at its end: how long it lasted, its peak, a link to the replay or the channel
+	async function endedMessage(s) {
+		const st = s.state;
+		const name = (st.data.name || s.displayName).slice(0, 200);
+		let replay = null;
+		if (s.platform === 'twitch' && st.data.userId) {
+			const c = await credentials();
+			if (c.twitch?.clientId && c.twitch?.clientSecret) replay = await twitchVod({ fetchImpl, token, ...c.twitch }, st.data.userId, st.liveId).catch(() => null);
+		}
+		const link = replay ?? (HTTPS.test(st.data.url ?? '') ? st.data.url : channelUrl(s.platform, s.channel));
+		const avatar = HTTPS.test(st.data.avatar ?? '') ? st.data.avatar : null;
+		const end = now();
+		const seconds = ms => Math.floor(ms / 1000);
+		const payload = {
+			content: `⚫ **${name}** a terminé son live.`,
+			embed: {
+				enabled: true, authorName: name, authorIconUrl: avatar, title: (st.title || s.displayName).slice(0, 256), url: link, description: '',
+				fields: [
+					{ name: '⏱️ Durée', value: durationText(end - st.startedAt), inline: true },
+					...(st.peakViewers ? [{ name: '👀 Pic', value: `${st.peakViewers} spectateur${st.peakViewers > 1 ? 's' : ''}`, inline: true }] : []),
+					...(st.game ? [{ name: '🎮 Jeu', value: st.game.slice(0, 1024), inline: true }] : []),
+					{ name: '🕒 Horaires', value: `<t:${seconds(st.startedAt)}:t> → <t:${seconds(end)}:t>`, inline: true },
+				],
+				thumbnailUrl: avatar, imageUrl: null, color: ENDED_COLOR, footerText: `${PLATFORMS[s.platform]} · Live terminé`, timestamp: true,
+			},
+		};
+		const buttons = s.config.watchButton ? [{ label: replay ? 'Revoir le live' : 'Voir la chaîne', url: link, emoji: replay ? '⏪' : '📺' }] : [];
+		return { payload, buttons };
 	}
 
 	async function liveEnded(s) {
 		const st = s.state;
-		const ended = {
-			content: '',
-			embed: {
-				enabled: true, title: (st.title || s.displayName).slice(0, 256), fields: [],
-				description: `⚫ Live terminé · ${durationText(now() - st.startedAt)}${st.peakViewers ? ` · pic à ${st.peakViewers} spectateurs` : ''}`,
-				color: '#4f545c',
-			},
-		};
+		const ended = s.config.endAction === 'edit' && st.messages.length ? await endedMessage(s) : null;
 		for (const m of st.messages) {
-			if (s.config.endAction === 'edit') await executor.upsertMessage(m.channelId, m.messageId, ended, { repost: false }).catch(() => null);
+			if (ended) await executor.upsertMessage(m.channelId, m.messageId, ended.payload, { repost: false, buttons: ended.buttons }).catch(() => null);
 			if (s.config.endAction === 'delete') await executor.deleteMessage(m.channelId, m.messageId).catch(() => null);
 		}
 		for (const h of st.roleHolders) await executor.removeRole(h.guildId, s.config.liveRole.userId, h.roleId, 'Fin du live').catch(() => null);
 		if (st.messages.length) await q.history.run(s.id, 'end', st.title, null, st.messages.length, now());
 		// The live id is kept: the same live coming back (a short cut) is not announced twice
-		await setState(s.id, { live_started_at: null, live_messages: '[]', role_holders: '[]' });
+		await setState(s.id, { live_started_at: null, live_messages: '[]', role_holders: '[]', live_data: '{}' });
 	}
 
 	async function handleLive(s, live) {
@@ -225,7 +386,16 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 		}
 		else if (live) {
 			// Same live: keep the peak, or it came back after a short cut (not announced again)
-			await setState(s.id, s.state.live ? { peak_viewers: Math.max(s.state.peakViewers, live.viewers ?? 0), live_title: live.title } : { live_started_at: live.startedAt ?? now() });
+			if (!s.state.live) {
+				await setState(s.id, { live_started_at: live.startedAt ?? now() });
+				return;
+			}
+			const patch = { peak_viewers: Math.max(s.state.peakViewers, live.viewers ?? 0), live_title: live.title, live_game: live.game || s.state.game };
+			if (s.config.refresh && s.state.messages.length && now() - (s.state.data.refreshedAt ?? 0) >= REFRESH_EVERY) {
+				await refreshLive(s, live);
+				patch.live_data = JSON.stringify({ ...s.state.data, refreshedAt: now() });
+			}
+			await setState(s.id, patch);
 		}
 		else if (s.state.live) {
 			await liveEnded(s);
@@ -328,7 +498,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			const s = await getOrThrow(id);
 			if (!STREAM_KINDS[s.platform].includes(kind)) throw new ValidationError('Ce type de message n’existe pas pour cette plateforme.');
 			const { messages } = await notify(s, kind, {
-				name: s.displayName, title: `${{ live: 'Live', video: 'Vidéo', clip: 'Clip' }[kind]} de test · ceci est un exemple`, game: 'Grand Theft Auto V', viewers: 42, creator: 'Un membre',
+				name: s.displayName, title: `${{ live: 'Live', video: 'Vidéo', clip: 'Clip' }[kind]} de test · ceci est un exemple`, game: 'Grand Theft Auto V', viewers: 42, creator: 'Un membre', startedAt: now(),
 				url: channelUrl(s.platform, s.channel),
 				thumbnail: 'https://static-cdn.jtvnw.net/ttv-static/404_preview-1280x720.jpg',
 			}, 'test');
@@ -393,7 +563,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 					const row = await q.state.get(s.id);
 					if (row?.videos_checked_at && now() - row.videos_checked_at < CLIPS_EVERY) continue;
 					try {
-						if (!clips.has(s.channel)) clips.set(s.channel, await twitchClips({ fetchImpl, token, ids: twitchIds, ...c.twitch }, s.channel, now() - CLIP_WINDOW));
+						if (!clips.has(s.channel)) clips.set(s.channel, await twitchClips({ fetchImpl, token, users: twitchAccounts, ...c.twitch }, s.channel, now() - CLIP_WINDOW));
 						await handleClips(s, clips.get(s.channel));
 						await setState(s.id, { videos_checked_at: now() });
 					}

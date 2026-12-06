@@ -1,3 +1,5 @@
+import { streamDefaults } from '../../core/streams.js';
+
 const idParam = { type: 'object', properties: { id: { type: 'integer' } }, required: ['id'] };
 const body = {
 	type: 'object',
@@ -22,6 +24,8 @@ export function registerStreamRoutes(app, { core }) {
 			subscriptions: await streams.list(),
 			history: await streams.history(100),
 			credentials: await streams.credentials(),
+			// Default messages per platform (new channel, « message par défaut » of the editor)
+			defaults: streamDefaults(),
 			// Where to post and whom to ping, as for announcements
 			guilds: await Promise.all(guilds.map(async g => ({
 				id: g.id, name: g.name, isMain: g.isMain,

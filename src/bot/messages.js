@@ -9,10 +9,10 @@ export function buildEmbeds(payload) {
 	if (e.title) embed.setTitle(e.title);
 	if (e.url && e.title) embed.setURL(e.url);
 	if (e.description) embed.setDescription(e.description);
-	if (e.authorName) embed.setAuthor({ name: e.authorName, iconURL: e.authorIconUrl ?? undefined });
+	if (e.authorName) embed.setAuthor({ name: e.authorName, iconURL: e.authorIconUrl || undefined });
 	if (e.thumbnailUrl) embed.setThumbnail(e.thumbnailUrl);
 	if (e.imageUrl) embed.setImage(e.imageUrl);
-	if (e.footerText) embed.setFooter({ text: e.footerText, iconURL: e.footerIconUrl ?? undefined });
+	if (e.footerText) embed.setFooter({ text: e.footerText, iconURL: e.footerIconUrl || undefined });
 	if (e.timestamp) embed.setTimestamp(new Date());
 	if (e.fields?.length) embed.addFields(e.fields);
 	return [embed];

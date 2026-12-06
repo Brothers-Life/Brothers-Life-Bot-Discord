@@ -23,7 +23,7 @@ function feed(videos) {
 
 async function setup() {
 	let clock = Date.UTC(2026, 9, 1, 18, 0);
-	const world = { twitch: [], videos: [], clips: [], tiktok: null, tokenCalls: 0, tiktokCalls: 0, clipCalls: [], userCalls: 0 };
+	const world = { twitch: [], videos: [], clips: [], tiktok: null, tokenCalls: 0, tiktokCalls: 0, clipCalls: [], userCalls: 0, vods: [] };
 	const fetchImpl = async (url) => {
 		if (url.startsWith('https://id.twitch.tv/')) {
 			world.tokenCalls++;
@@ -32,8 +32,9 @@ async function setup() {
 		if (url.startsWith('https://api.twitch.tv/helix/streams')) return json({ data: world.twitch });
 		if (url.startsWith('https://api.twitch.tv/helix/users')) {
 			world.userCalls++;
-			return json({ data: [{ id: '777', login: 'brl_tv' }] });
+			return json({ data: [{ id: '777', login: 'brl_tv', profile_image_url: 'https://avatar/brl.png' }] });
 		}
+		if (url.startsWith('https://api.twitch.tv/helix/videos')) return json({ data: world.vods });
 		if (url.startsWith('https://api.twitch.tv/helix/clips')) {
 			world.clipCalls.push(url);
 			return world.clipsDown ? json({}, 503) : json({ data: world.clips });
@@ -55,7 +56,7 @@ async function setup() {
 }
 
 const target = { guildId: MAIN, channelId: CHANNEL, ping: 'none' };
-const twitchStream = (id, extra = {}) => ({ id, user_login: 'brl_tv', user_name: 'BRL_TV', title: 'Soirée RP', game_name: 'GTA V', viewer_count: 120, started_at: '2026-10-01T17:55:00Z', thumbnail_url: 'https://thumb/{width}x{height}.jpg', ...extra });
+const twitchStream = (id, extra = {}) => ({ id, user_id: '777', game_id: '32982', user_login: 'brl_tv', user_name: 'BRL_TV', title: 'Soirée RP', game_name: 'GTA V', viewer_count: 120, started_at: '2026-10-01T17:55:00Z', thumbnail_url: 'https://thumb/{width}x{height}.jpg', ...extra });
 
 test('twitch: missing keys reported; a live is announced once, peak kept, message edited and live role removed at the end', async () => {
 	const { streams, owner, executor, world, advance } = await setup();
@@ -75,6 +76,11 @@ test('twitch: missing keys reported; a live is announced once, peak kept, messag
 	assert.match(sent.payload.content, /BRL_TV\*\* est en live/);
 	assert.equal(sent.payload.embed.title, 'Soirée RP');
 	assert.equal(sent.payload.embed.url, 'https://twitch.tv/brl_tv');
+	assert.equal(sent.payload.embed.authorName, 'BRL_TV');
+	assert.equal(sent.payload.embed.authorIconUrl, 'https://avatar/brl.png');
+	assert.equal(sent.payload.embed.thumbnailUrl, 'https://static-cdn.jtvnw.net/ttv-boxart/32982-285x380.jpg');
+	assert.deepEqual(sent.payload.embed.fields.map(f => f.value), ['GTA V', '120', `<t:${Date.UTC(2026, 9, 1, 17, 55) / 1000}:R>`]);
+	assert.deepEqual(sent.options.buttons, [{ label: 'Regarder le live', url: 'https://twitch.tv/brl_tv', emoji: '🔴' }]);
 	assert.ok(executor.memberRoles.get(`${MAIN}:${STREAMER}`).includes(LIVE_ROLE));
 
 	world.twitch = [twitchStream('s1', { viewer_count: 300 })];
@@ -88,13 +94,91 @@ test('twitch: missing keys reported; a live is announced once, peak kept, messag
 	advance(2 * 3_600_000);
 	await streams.tick();
 	const edited = [...executor.posted.get(CHANNEL).values()].at(-1);
-	assert.match(edited.embed.description, /Live terminé · 2 h 06 · pic à 300/);
+	assert.match(edited.content, /BRL_TV\*\* a terminé son live/);
+	assert.deepEqual(edited.embed.fields.slice(0, 3).map(f => f.value), ['2 h 06', '300 spectateurs', 'GTA V']);
+	assert.equal(edited.embed.thumbnailUrl, 'https://avatar/brl.png');
+	assert.equal(edited.embed.imageUrl, null);
+	assert.deepEqual(edited.buttons, [{ label: 'Voir la chaîne', url: 'https://twitch.tv/brl_tv', emoji: '📺' }]);
 	assert.ok(!executor.memberRoles.get(`${MAIN}:${STREAMER}`).includes(LIVE_ROLE));
 	assert.deepEqual((await streams.history()).map(h => h.kind), ['end', 'live']);
 
 	world.twitch = [twitchStream('s1')];
 	await streams.tick();
 	assert.equal(executor.announcements.length, 1, 'the same live coming back is not announced again');
+});
+
+test('live message: kept up to date every 5 minutes with its ping, replay linked at the end, options to turn both off', async () => {
+	const { streams, owner, executor, world, advance } = await setup();
+	await streams.setCredentials(owner, { twitch: { clientId: 'abc', clientSecret: 'secret' } });
+	const pinged = { guildId: MAIN, channelId: CHANNEL, ping: 'roles', roleIds: [LIVE_ROLE] };
+	const sub = await streams.save(owner, { platform: 'twitch', channel: 'brl_tv', targets: [pinged] });
+	assert.equal(sub.config.watchButton, true);
+	assert.equal(sub.config.refresh, true);
+	world.twitch = [twitchStream('s1')];
+	await streams.tick();
+	const posted = () => [...(executor.posted.get(CHANNEL)?.values() ?? [])];
+
+	advance(4 * 60_000);
+	world.twitch = [twitchStream('s1', { viewer_count: 250, title: 'Braquage en cours', game_name: 'Just Chatting' })];
+	await streams.tick();
+	assert.equal(posted().length, 0, 'not before 5 minutes');
+	advance(60_000);
+	await streams.tick();
+	const fresh = posted().at(-1);
+	assert.equal(fresh.embed.title, 'Braquage en cours');
+	assert.deepEqual(fresh.embed.fields.slice(0, 2).map(f => f.value), ['Just Chatting', '250']);
+	assert.equal(fresh.content.split('\n')[0], `<@&${LIVE_ROLE}>`, 'the mention stays in the edited message');
+	assert.equal(fresh.buttons[0].label, 'Regarder le live');
+	assert.equal(executor.announcements.length, 1);
+	advance(60_000);
+	await streams.tick();
+	assert.equal(posted().length, 1, 'one edit per 5 minutes');
+
+	world.vods = [{ stream_id: 'other', url: 'https://www.twitch.tv/videos/1' }, { stream_id: 's1', url: 'https://www.twitch.tv/videos/2' }];
+	world.twitch = [];
+	advance(60_000);
+	await streams.tick();
+	const ended = posted().at(-1);
+	assert.equal(ended.embed.url, 'https://www.twitch.tv/videos/2');
+	assert.equal(ended.buttons[0].label, 'Revoir le live');
+	assert.ok(ended.embed.fields.some(f => f.value === 'Just Chatting'));
+
+	// Both options off: no button, the message is left alone while the live runs
+	await streams.save(owner, { id: sub.id, config: { watchButton: false, refresh: false } });
+	world.twitch = [twitchStream('s2')];
+	advance(60_000);
+	await streams.tick();
+	assert.deepEqual(executor.announcements.at(-1).options.buttons, []);
+	const before = posted().length;
+	advance(10 * 60_000);
+	await streams.tick();
+	assert.equal(posted().length, before);
+});
+
+test('messages: what a platform does not give is dropped, the old default messages follow the new ones, edited ones are kept', async () => {
+	const { core, streams, owner, executor } = await setup();
+	const sub = await streams.save(owner, { platform: 'kick', channel: 'brl', targets: [target] });
+	await streams.test(owner, sub.id);
+	const sent = executor.announcements.at(-1).payload.embed;
+	assert.equal(sent.authorName, 'brl');
+	assert.equal(sent.authorIconUrl, null, 'no picture without the Kick keys');
+	assert.equal(sent.thumbnailUrl, null);
+	assert.equal(sent.footerText, 'Kick');
+
+	const old = { content: '🔴 **{streamer}** est en live !', embed: { title: '{title}', url: '{url}', description: '🎮 {game}\n👀 {viewers} spectateurs', imageUrl: '{thumbnail}', color: '#53fc18', timestamp: true } };
+	const custom = { content: 'Mon message', embed: { title: '{title}' } };
+	await core.db.prepare('UPDATE stream_subscriptions SET payloads = ? WHERE id = ?').run(JSON.stringify({ live: old, video: custom, clip: custom }), sub.id);
+	const loaded = await streams.get(sub.id);
+	assert.equal(loaded.payloads.live.embed.authorIconUrl, '{avatar}');
+	assert.equal(loaded.payloads.live.embed.description, '');
+	assert.equal(loaded.payloads.video.content, 'Mon message');
+
+	// The Twitch clip message names who made the clip
+	await streams.setCredentials(owner, { twitch: { clientId: 'abc', clientSecret: 'secret' } });
+	const tw = await streams.save(owner, { platform: 'twitch', channel: 'brl_tv', targets: [target], config: { shorts: true } });
+	assert.deepEqual(tw.payloads.clip.embed.fields.map(f => f.value), ['{clip.auteur}']);
+	await streams.test(owner, tw.id, 'clip');
+	assert.deepEqual(executor.announcements.at(-1).payload.embed.fields.map(f => f.value), ['Un membre']);
 });
 
 test('title filters: required and excluded words', async () => {
@@ -146,7 +230,7 @@ test('test message and permissions', async () => {
 const tiktokRoom = (status, extra = {}) => ({
 	statusCode: 0, message: '',
 	data: {
-		user: { uniqueId: 'brl.officiel', nickname: 'Brothers Life', roomId: status === 2 ? '7704837379474852622' : '', status },
+		user: { uniqueId: 'brl.officiel', nickname: 'Brothers Life', avatarLarger: 'https://avatar.tiktokcdn/brl.webp', roomId: status === 2 ? '7704837379474852622' : '', status },
 		liveRoom: { title: 'Course de la bêta', status, startTime: 1793922307, coverUrl: 'https://cover.tiktokcdn/x.webp', liveRoomStats: { userCount: 37 }, ...extra },
 	},
 });
@@ -155,7 +239,7 @@ test('tiktok: profile link accepted, live announced once (no key), account asked
 	const { streams, owner, executor, world, advance } = await setup();
 	const sub = await streams.save(owner, { platform: 'tiktok', channel: 'https://www.tiktok.com/@BRL.Officiel?lang=fr', targets: [target] });
 	assert.equal(sub.channel, 'brl.officiel');
-	assert.equal(sub.payloads.live.embed.description, '👀 {viewers} spectateurs', 'TikTok gives no game');
+	assert.deepEqual(sub.payloads.live.embed.fields.map(f => f.value), ['{viewers}', '{started}'], 'TikTok gives no game');
 	await assert.rejects(streams.save(owner, { platform: 'tiktok', channel: 'pas valide !', targets: [target] }), /TikTok invalide/);
 	// The same account followed a second time (other message): one call per check
 	await streams.save(owner, { platform: 'tiktok', channel: '@brl.officiel', targets: [target], config: { lives: true } });
@@ -174,7 +258,8 @@ test('tiktok: profile link accepted, live announced once (no key), account asked
 	assert.match(sent.payload.content, /Brothers Life\*\* est en live/);
 	assert.equal(sent.payload.embed.title, 'Course de la bêta');
 	assert.equal(sent.payload.embed.url, 'https://www.tiktok.com/@brl.officiel/live');
-	assert.equal(sent.payload.embed.description, '👀 37 spectateurs');
+	assert.equal(sent.payload.embed.fields[0].value, '37');
+	assert.equal(sent.payload.embed.authorIconUrl, 'https://avatar.tiktokcdn/brl.webp');
 
 	advance(60_000);
 	await streams.tick();

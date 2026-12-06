@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, BellRing, FlaskConical, KeyRound, Pencil, Plus, Radio, Rss, Save, Trash2, Tv } from 'lucide-react'
+import { AlertTriangle, BellRing, FlaskConical, KeyRound, Pencil, Plus, Radio, RotateCcw, Rss, Save, Trash2, Tv } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import type { AnnouncementEmbed, AnnouncementTarget, AnnouncementTargetsPayload } from '@/lib/types'
@@ -36,7 +36,7 @@ export const Route = createFileRoute('/_authenticated/streams')({
 type Platform = 'twitch' | 'youtube' | 'kick' | 'tiktok'
 type Payload = { content: string; embed: AnnouncementEmbed }
 type Config = {
-  lives: boolean; videos: boolean; shorts: boolean; requireWords: string[]; excludeWords: string[]; endAction: 'edit' | 'delete' | 'none'
+  lives: boolean; videos: boolean; shorts: boolean; requireWords: string[]; excludeWords: string[]; endAction: 'edit' | 'delete' | 'none'; watchButton: boolean; refresh: boolean
   liveRole: { userId: string | null; roleByGuild: Record<string, string> }
   // null = same channels as the lives
   videoTargets: AnnouncementTarget[] | null; clipTargets: AnnouncementTarget[] | null
@@ -49,7 +49,7 @@ type Subscription = {
 }
 type History = { id: number; subscriptionId: number; displayName: string; platform: Platform; kind: 'live' | 'video' | 'short' | 'end' | 'test'; title: string | null; url: string | null; channels: number; at: number }
 type Credentials = { twitch: { clientId: string; hasSecret: boolean }; kick: { clientId: string; hasSecret: boolean }; youtube: { hasApiKey: boolean } }
-type Data = { subscriptions: Subscription[]; history: History[]; credentials: Credentials; guilds: AnnouncementTargetsPayload }
+type Data = { subscriptions: Subscription[]; history: History[]; credentials: Credentials; defaults: Record<Platform, Payloads>; guilds: AnnouncementTargetsPayload }
 
 const PLATFORM: Record<Platform, { label: string; color: string; hint: string }> = {
   twitch: { label: 'Twitch', color: '#9146ff', hint: 'Nom de la chaîne (twitch.tv/…)' },
@@ -68,12 +68,7 @@ const announced = (s: Pick<Subscription, 'targets' | 'config' | 'platform'>) => 
 const salonCount = (s: Subscription) => new Set(announced(s).flatMap((k) => targetsOf(s, k).map((t) => t.channelId))).size
 const withEmbed = (p: Payload): Payload => ({ ...p, embed: { ...EMPTY_EMBED, ...p.embed } })
 
-const DEFAULTS = (platform: Platform): Payloads => ({
-  live: { content: '🔴 **{streamer}** est en live !', embed: { ...EMPTY_EMBED, title: '{title}', url: '{url}', description: platform === 'tiktok' ? '👀 {viewers} spectateurs' : '🎮 {game}\n👀 {viewers} spectateurs', imageUrl: '{thumbnail}', color: PLATFORM[platform].color, timestamp: true } },
-  video: { content: '📺 Nouvelle vidéo de **{streamer}** !', embed: { ...EMPTY_EMBED, title: '{title}', url: '{url}', imageUrl: '{thumbnail}', color: PLATFORM[platform].color, timestamp: true } },
-  clip: { content: `🎬 Nouveau ${platform === 'youtube' ? 'Short' : 'clip'} de **{streamer}** !`, embed: { ...EMPTY_EMBED, title: '{title}', url: '{url}', imageUrl: '{thumbnail}', color: PLATFORM[platform].color, timestamp: true } },
-})
-const EMPTY_CONFIG: Config = { lives: true, videos: true, shorts: false, requireWords: [], excludeWords: [], endAction: 'edit', liveRole: { userId: null, roleByGuild: {} }, videoTargets: null, clipTargets: null }
+const EMPTY_CONFIG: Config = { lives: true, videos: true, shorts: false, requireWords: [], excludeWords: [], endAction: 'edit', watchButton: true, refresh: true, liveRole: { userId: null, roleByGuild: {} }, videoTargets: null, clipTargets: null }
 
 function PlatformBadge({ platform }: { platform: Platform }) {
   return <span className='rounded px-1.5 py-0.5 text-xs font-semibold text-white' style={{ background: PLATFORM[platform].color, color: platform === 'kick' ? '#000' : '#fff' }}>{PLATFORM[platform].label}</span>
@@ -102,7 +97,7 @@ function StreamsPage() {
   return (
     <Page
       title='Streams, vidéos et flux'
-      description='Le bot annonce les lives Twitch, Kick, YouTube et TikTok, les clips Twitch, les vidéos et Shorts YouTube, les vidéos TikTok et les nouveautés de n’importe quel flux RSS. Lives, vidéos et clips peuvent aller dans des salons différents, avec leur propre message. Un live n’est annoncé qu’une fois, et le message est mis à jour à la fin.'
+      description='Le bot annonce les lives Twitch, Kick, YouTube et TikTok, les clips Twitch, les vidéos et Shorts YouTube, les vidéos TikTok et les nouveautés de n’importe quel flux RSS. Lives, vidéos et clips peuvent aller dans des salons différents, avec leur propre message. Un live n’est annoncé qu’une fois : son message suit le live (titre, jeu, spectateurs, image) puis donne la durée, le pic et le lien du replay à la fin.'
       actions={manage && tab === 'channels' && <Button onClick={() => setEditing({})}><Plus /> Ajouter une chaîne</Button>}
     >
       {!data ? <Skeleton className='h-96 w-full' /> : (
@@ -189,7 +184,7 @@ function StreamsPage() {
           </TabsContent>
         </Tabs>
       )}
-      {editing && data && <SubscriptionDialog initial={editing} guilds={data.guilds} onClose={() => { setEditing(null); refresh() }} />}
+      {editing && data && <SubscriptionDialog initial={editing} guilds={data.guilds} defaults={data.defaults} onClose={() => { setEditing(null); refresh() }} />}
       <ConfirmDialog open={Boolean(deleting)} onOpenChange={(o) => !o && setDeleting(null)} title={`Ne plus suivre ${deleting?.displayName} ?`} desc='Les messages déjà envoyés restent sur Discord.' confirmText='Supprimer' destructive isLoading={remove.isPending} handleConfirm={() => deleting && remove.mutate(deleting)} />
       {dialog}
     </Page>
@@ -239,26 +234,58 @@ function CredentialsSection({ credentials: c }: { credentials: Credentials }) {
   )
 }
 
-function PayloadEditor({ value, onChange, idPrefix, guilds, target }: { value: Payload; onChange: (p: Payload) => void; idPrefix: string; guilds: AnnouncementTargetsPayload; target?: AnnouncementTarget }) {
+const WATCH: Record<Kind, string> = { live: 'Regarder le live', video: 'Voir la vidéo', clip: 'Voir le clip' }
+const SAMPLE_IMAGE = 'https://static-cdn.jtvnw.net/ttv-static/404_preview-1280x720.jpg'
+const SAMPLE_COVER = 'https://static-cdn.jtvnw.net/ttv-boxart/32982-285x380.jpg'
+
+function PayloadEditor({ value, onChange, idPrefix, guilds, target, platform, kind, standard, button }: {
+  value: Payload; onChange: (p: Payload) => void; idPrefix: string; guilds: AnnouncementTargetsPayload; target?: AnnouncementTarget
+  platform: Platform; kind: Kind; standard: Payload; button: boolean
+}) {
   const roles = new Map(guilds.flatMap((g) => g.roles.map((r) => [r.id, r.name] as const)))
-  const sample = (t: string) => t.replaceAll('{streamer}', 'BRL_TV').replaceAll('{title}', 'Soirée RP sur le serveur').replaceAll('{game}', 'Grand Theft Auto V').replaceAll('{viewers}', '128')
+  const { confirm, dialog } = useConfirm()
+  // What the variables give in the preview
+  const texts: Record<string, string> = {
+    streamer: 'BRL_TV', 'chaine.nom': 'BRL_TV', title: 'Soirée RP sur le serveur', 'video.titre': 'Soirée RP sur le serveur', game: 'Grand Theft Auto V', viewers: '128',
+    platform: PLATFORM[platform].label, started: 'il y a 12 minutes', 'clip.auteur': 'Un membre', url: 'https://twitch.tv', channel: 'https://twitch.tv', 'video.lien': 'https://twitch.tv', 'chaine.lien': 'https://twitch.tv',
+  }
+  const images: Record<string, string> = { thumbnail: SAMPLE_IMAGE, 'video.image': SAMPLE_IMAGE, avatar: '/favicon.png', 'chaine.avatar': '/favicon.png', 'game.image': SAMPLE_COVER }
+  const sample = (t: string) => t.replace(/\{([a-z.]+)\}/gi, (match, key: string) => texts[key] ?? match)
+  const picture = (src: string | null) => (src ? /^\{([a-z.]+)\}$/i.exec(src)?.[1] : undefined)
+  const image = (src: string | null) => { const key = picture(src); return key ? images[key] ?? null : src }
+  const changed = JSON.stringify({ ...value, embed: cleanEmbed(value.embed) }) !== JSON.stringify({ ...standard, embed: cleanEmbed({ ...EMPTY_EMBED, ...standard.embed }) })
+  const reset = async () => {
+    if (await confirm({ title: 'Remettre le message par défaut ?', desc: 'Le texte et l’embed de ce message sont remplacés par le modèle du bot (avatar, jeu, spectateurs, image du live). Rien n’est enregistré tant que tu ne cliques pas sur Enregistrer.', confirmText: 'Remettre par défaut' })) onChange({ ...standard, embed: { ...EMPTY_EMBED, ...standard.embed } })
+  }
+  const e = value.embed
   return (
     <div className='grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]'>
       <div className='grid content-start gap-4'>
         <div className='grid gap-1.5'>
-          <Label htmlFor={`${idPrefix}-content`}>Texte</Label>
-          <MarkdownTextarea id={`${idPrefix}-content`} rows={2} maxLength={2000} value={value.content} onChange={(e) => onChange({ ...value, content: e.target.value })} />
-          <span className='text-xs text-muted-foreground'>Variables : {'{streamer} {title} {game} {viewers} {url} {thumbnail}'} (les deux dernières marchent aussi dans les champs d’image et de lien), aussi en français : {'{chaine.nom} {video.titre} {video.lien} {video.image}'}, et celles du serveur : {'{server} {date} {time}'}.</span>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <Label htmlFor={`${idPrefix}-content`}>Texte</Label>
+            <Button type='button' size='sm' variant='outline' disabled={!changed} onClick={() => void reset()}><RotateCcw /> Message par défaut</Button>
+          </div>
+          <MarkdownTextarea id={`${idPrefix}-content`} rows={2} maxLength={2000} value={value.content} onChange={(ev) => onChange({ ...value, content: ev.target.value })} />
+          <span className='text-xs text-muted-foreground'>
+            Variables : {'{streamer} {title} {game} {viewers} {platform} {started}'} (début, en heure Discord){kind === 'clip' && platform === 'twitch' ? ' {clip.auteur}' : ''}. Liens : {'{url} {channel}'}. Images : {'{thumbnail}'} (image du live ou de la vidéo), {'{avatar}'} (photo de la chaîne), {'{game.image}'} (jaquette du jeu, sinon la photo de la chaîne). Aussi en français : {'{chaine.nom} {chaine.avatar} {chaine.lien} {video.titre} {video.lien} {video.image}'}, et celles du serveur : {'{server} {date} {time}'}. Une image ou un champ que la plateforme ne donne pas est simplement retiré.
+          </span>
         </div>
         <EmbedFields embed={value.embed} onChange={(patch) => onChange({ ...value, embed: { ...value.embed, ...patch } })} idPrefix={idPrefix} />
       </div>
       <div className='lg:sticky lg:top-0 lg:self-start'>
         <DiscordPreview
           content={sample(value.content)}
-          embed={{ ...value.embed, title: sample(value.embed.title), description: sample(value.embed.description), url: value.embed.url ? 'https://twitch.tv' : null, imageUrl: value.embed.imageUrl === '{thumbnail}' ? 'https://static-cdn.jtvnw.net/ttv-static/404_preview-1280x720.jpg' : value.embed.imageUrl }}
+          embed={{
+            ...e, title: sample(e.title), description: sample(e.description), authorName: sample(e.authorName), footerText: sample(e.footerText),
+            fields: e.fields.map((f) => ({ ...f, name: sample(f.name), value: sample(f.value) })),
+            url: e.url ? 'https://twitch.tv' : null, imageUrl: image(e.imageUrl), thumbnailUrl: image(e.thumbnailUrl), authorIconUrl: image(e.authorIconUrl), footerIconUrl: image(e.footerIconUrl),
+          }}
           target={target} roles={roles}
+          extras={button ? { buttons: [{ label: kind === 'clip' && platform === 'youtube' ? 'Voir le Short' : WATCH[kind], url: 'https://twitch.tv', emoji: { live: '🔴', video: '▶️', clip: '🎬' }[kind] }] } : {}}
         />
       </div>
+      {dialog}
     </div>
   )
 }
@@ -275,7 +302,7 @@ function RouteEditor({ own, lives, onChange, guilds }: { own: AnnouncementTarget
   )
 }
 
-function SubscriptionDialog({ initial, guilds, onClose }: { initial: Partial<Subscription>; guilds: AnnouncementTargetsPayload; onClose: () => void }) {
+function SubscriptionDialog({ initial, guilds, defaults, onClose }: { initial: Partial<Subscription>; guilds: AnnouncementTargetsPayload; defaults: Record<Platform, Payloads>; onClose: () => void }) {
   const isNew = !initial.id
   const [platform, setPlatform] = useState<Platform>(initial.platform ?? 'twitch')
   const [channel, setChannel] = useState(initial.channel ?? '')
@@ -283,7 +310,7 @@ function SubscriptionDialog({ initial, guilds, onClose }: { initial: Partial<Sub
   const [targets, setTargets] = useState<AnnouncementTarget[]>(initial.targets ?? [])
   const [payloads, setPayloads] = useState<Payloads>(() => initial.payloads
     ? { live: withEmbed(initial.payloads.live), video: withEmbed(initial.payloads.video), clip: withEmbed(initial.payloads.clip) }
-    : DEFAULTS('twitch'))
+    : defaults.twitch)
   const [config, setConfig] = useState<Config>(initial.config ?? EMPTY_CONFIG)
   const [require, setRequire] = useState((initial.config?.requireWords ?? []).join(', '))
   const [exclude, setExclude] = useState((initial.config?.excludeWords ?? []).join(', '))
@@ -321,7 +348,7 @@ function SubscriptionDialog({ initial, guilds, onClose }: { initial: Partial<Sub
             <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-3'>
               <div className='grid gap-1.5'>
                 <Label>Plateforme</Label>
-                <Select value={platform} disabled={!isNew} onValueChange={(v) => { setPlatform(v as Platform); if (isNew) setPayloads(DEFAULTS(v as Platform)) }}>
+                <Select value={platform} disabled={!isNew} onValueChange={(v) => { setPlatform(v as Platform); if (isNew) setPayloads(defaults[v as Platform]) }}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>{(Object.keys(PLATFORM) as Platform[]).map((p) => <SelectItem key={p} value={p}>{PLATFORM[p].label}</SelectItem>)}</SelectContent>
                 </Select>
@@ -339,6 +366,8 @@ function SubscriptionDialog({ initial, guilds, onClose }: { initial: Partial<Sub
               <label className='flex items-center gap-2 text-sm'><Switch checked={config.lives} onCheckedChange={(v) => set({ lives: v })} /> Annoncer les lives</label>
               {youtube && <label className='flex items-center gap-2 text-sm'><Switch checked={config.videos} onCheckedChange={(v) => set({ videos: v })} /> Nouvelles vidéos</label>}
               {clips && <label className='flex items-center gap-2 text-sm'><Switch checked={config.shorts} onCheckedChange={(v) => set({ shorts: v })} /> {youtube ? 'Shorts' : 'Clips'}</label>}
+              <label className='flex items-center gap-2 text-sm'><Switch checked={config.watchButton} onCheckedChange={(v) => set({ watchButton: v })} /> Bouton de lien sous le message</label>
+              <label className='flex items-center gap-2 text-sm'><Switch checked={config.refresh} onCheckedChange={(v) => set({ refresh: v })} /> Mettre le message à jour pendant le live (toutes les 5 min)</label>
             </div>
             <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-3'>
               <div className='grid gap-1.5'>
@@ -354,7 +383,7 @@ function SubscriptionDialog({ initial, guilds, onClose }: { initial: Partial<Sub
                 <Select value={config.endAction} onValueChange={(v) => set({ endAction: v as Config['endAction'] })}>
                   <SelectTrigger><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value='edit'>Modifier le message (durée, pic)</SelectItem>
+                    <SelectItem value='edit'>Modifier le message (durée, pic, replay)</SelectItem>
                     <SelectItem value='delete'>Supprimer le message</SelectItem>
                     <SelectItem value='none'>Ne rien faire</SelectItem>
                   </SelectContent>
@@ -364,19 +393,19 @@ function SubscriptionDialog({ initial, guilds, onClose }: { initial: Partial<Sub
           </TabsContent>
           <TabsContent value='live' className='mt-4 grid gap-6'>
             <TargetsEditor guilds={guilds} targets={targets} onChange={setTargets} disabled={false} />
-            <PayloadEditor idPrefix='live' value={payloads.live} onChange={(live) => setPayloads({ ...payloads, live })} guilds={guilds} target={targets[0]} />
+            <PayloadEditor platform={platform} kind='live' standard={defaults[platform].live} button={config.watchButton} idPrefix='live' value={payloads.live} onChange={(live) => setPayloads({ ...payloads, live })} guilds={guilds} target={targets[0]} />
           </TabsContent>
           {youtube && (
             <TabsContent value='video' className='mt-4 grid gap-6'>
               <RouteEditor own={config.videoTargets} lives={targets} onChange={(videoTargets) => set({ videoTargets })} guilds={guilds} />
-              <PayloadEditor idPrefix='video' value={payloads.video} onChange={(video) => setPayloads({ ...payloads, video })} guilds={guilds} target={targetsOf(draft, 'video')[0]} />
+              <PayloadEditor platform={platform} kind='video' standard={defaults[platform].video} button={config.watchButton} idPrefix='video' value={payloads.video} onChange={(video) => setPayloads({ ...payloads, video })} guilds={guilds} target={targetsOf(draft, 'video')[0]} />
             </TabsContent>
           )}
           {clips && (
             <TabsContent value='clip' className='mt-4 grid gap-6'>
               {!youtube && <p className='text-sm text-muted-foreground'>Le bot regarde les nouveaux clips de la chaîne toutes les 5 min et en annonce 3 au plus à chaque fois. Le filtre de mots s’applique au titre du clip. {'{clip.auteur}'} donne le nom de la personne qui l’a créé.</p>}
               <RouteEditor own={config.clipTargets} lives={targets} onChange={(clipTargets) => set({ clipTargets })} guilds={guilds} />
-              <PayloadEditor idPrefix='clip' value={payloads.clip} onChange={(clip) => setPayloads({ ...payloads, clip })} guilds={guilds} target={targetsOf(draft, 'clip')[0]} />
+              <PayloadEditor platform={platform} kind='clip' standard={defaults[platform].clip} button={config.watchButton} idPrefix='clip' value={payloads.clip} onChange={(clip) => setPayloads({ ...payloads, clip })} guilds={guilds} target={targetsOf(draft, 'clip')[0]} />
             </TabsContent>
           )}
           <TabsContent value='role' className='mt-4 grid gap-4'>

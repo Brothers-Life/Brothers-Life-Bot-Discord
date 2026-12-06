@@ -47,25 +47,47 @@ export async function twitchLive({ fetchImpl, token, clientId, clientSecret }, l
 			live.set(s.user_login.toLowerCase(), {
 				id: s.id, title: s.title ?? '', game: s.game_name ?? '', viewers: s.viewer_count ?? 0, name: s.user_name ?? s.user_login, tags: s.tags ?? [],
 				thumbnail: (s.thumbnail_url ?? '').replace('{width}', '1280').replace('{height}', '720') + `?t=${Date.now()}`,
-				startedAt: Date.parse(s.started_at) || null, url: `https://twitch.tv/${s.user_login}`,
+				startedAt: Date.parse(s.started_at) || null, url: `https://twitch.tv/${s.user_login}`, userId: s.user_id ?? null,
+				gameImage: s.game_id ? `https://static-cdn.jtvnw.net/ttv-boxart/${s.game_id}-285x380.jpg` : '',
 			});
 		}
 	}
 	return live;
 }
 
-// Clips of a channel made since `since`, newest first (Twitch sorts them by views). `ids` keeps login -> broadcaster id
-export async function twitchClips({ fetchImpl, token, clientId, clientSecret, ids }, login, since) {
+// Accounts of channels: `users` keeps login -> { id, avatar }, only the unknown logins are asked
+export async function twitchUsers({ fetchImpl, token, clientId, clientSecret, users }, logins) {
+	const missing = [...new Set(logins)].filter(l => !users.has(l));
+	if (!missing.length) return users;
+	const access = await token('twitch', 'https://id.twitch.tv/oauth2/token', clientId, clientSecret);
+	for (const part of chunk(missing, 100)) {
+		const response = await fetchImpl(`https://api.twitch.tv/helix/users?${part.map(l => `login=${encodeURIComponent(l)}`).join('&')}`, { headers: { 'Client-Id': clientId, Authorization: `Bearer ${access}` } });
+		if (!response.ok) throw new Error(`Twitch a répondu HTTP ${response.status}.`);
+		for (const u of (await response.json()).data ?? []) {
+			// A single login asked: the answer is that account
+			const login = part.length === 1 ? part[0] : String(u.login ?? '').toLowerCase();
+			users.set(login, { id: u.id, avatar: u.profile_image_url ?? '' });
+		}
+	}
+	return users;
+}
+
+// Replay of a finished live (the archive made from that live), or null: replays may be off or not ready yet
+export async function twitchVod({ fetchImpl, token, clientId, clientSecret }, userId, streamId) {
+	const access = await token('twitch', 'https://id.twitch.tv/oauth2/token', clientId, clientSecret);
+	const response = await fetchImpl(`https://api.twitch.tv/helix/videos?user_id=${encodeURIComponent(userId)}&type=archive&first=5`, { headers: { 'Client-Id': clientId, Authorization: `Bearer ${access}` } });
+	if (!response.ok) return null;
+	const video = ((await response.json()).data ?? []).find(v => String(v.stream_id) === String(streamId));
+	return video?.url?.startsWith('https://') ? video.url : null;
+}
+
+// Clips of a channel made since `since`, newest first (Twitch sorts them by views). `users`: see twitchUsers
+export async function twitchClips({ fetchImpl, token, clientId, clientSecret, users }, login, since) {
 	const access = await token('twitch', 'https://id.twitch.tv/oauth2/token', clientId, clientSecret);
 	const headers = { 'Client-Id': clientId, Authorization: `Bearer ${access}` };
-	if (!ids.has(login)) {
-		const response = await fetchImpl(`https://api.twitch.tv/helix/users?login=${encodeURIComponent(login)}`, { headers });
-		if (!response.ok) throw new Error(`Twitch a répondu HTTP ${response.status}.`);
-		const user = (await response.json()).data?.[0];
-		if (!user) throw new Error('Chaîne Twitch introuvable.');
-		ids.set(login, user.id);
-	}
-	const response = await fetchImpl(`https://api.twitch.tv/helix/clips?broadcaster_id=${ids.get(login)}&first=100&started_at=${encodeURIComponent(new Date(since).toISOString())}`, { headers });
+	await twitchUsers({ fetchImpl, token, clientId, clientSecret, users }, [login]);
+	if (!users.has(login)) throw new Error('Chaîne Twitch introuvable.');
+	const response = await fetchImpl(`https://api.twitch.tv/helix/clips?broadcaster_id=${users.get(login).id}&first=100&started_at=${encodeURIComponent(new Date(since).toISOString())}`, { headers });
 	if (!response.ok) throw new Error(`Twitch a répondu HTTP ${response.status}.`);
 	return ((await response.json()).data ?? [])
 		.map(c => ({ id: c.id, title: c.title ?? '', url: c.url, thumbnail: c.thumbnail_url ?? '', name: c.broadcaster_name ?? login, creator: c.creator_name ?? '', publishedAt: Date.parse(c.created_at) || 0 }))
@@ -86,10 +108,19 @@ export async function kickLive({ fetchImpl, token, clientId, clientSecret }, slu
 				// Kick has no stream id: the start time identifies the live
 				id: c.stream.start_time ?? String(c.broadcaster_user_id), title: c.stream_title ?? '', game: c.category?.name ?? '', viewers: c.stream.viewer_count ?? 0,
 				name: c.slug, thumbnail: c.stream.thumbnail ?? '', startedAt: Date.parse(c.stream.start_time) || null, url: `https://kick.com/${c.slug}`,
+				userId: c.broadcaster_user_id ?? null, gameImage: c.category?.thumbnail ?? '',
 			});
 		}
 	}
 	return live;
+}
+
+// Profile picture of a Kick account ('' when Kick gives none)
+export async function kickAvatar({ fetchImpl, token, clientId, clientSecret }, userId) {
+	const access = await token('Kick', 'https://id.kick.com/oauth/token', clientId, clientSecret);
+	const response = await fetchImpl(`https://api.kick.com/public/v1/users?id=${encodeURIComponent(userId)}`, { headers: { Authorization: `Bearer ${access}`, Accept: 'application/json' } });
+	if (!response.ok) return '';
+	return (await response.json()).data?.[0]?.profile_picture ?? '';
 }
 
 // --- YouTube ----------------------------------------------------------------------------------------
@@ -107,6 +138,14 @@ export async function youtubeChannelId({ fetchImpl }, input) {
 		?? /"(?:externalId|channelId)":"(UC[\w-]{22})"/.exec(html)?.[1] ?? /channel\/(UC[\w-]{22})/.exec(html)?.[1];
 	if (!id) throw new Error(`Chaîne YouTube ${path} introuvable.`);
 	return id;
+}
+
+// Picture of a channel, read from its public page ('' when the page does not give it)
+export async function youtubeAvatar({ fetchImpl }, channelId) {
+	const response = await fetchImpl(`https://www.youtube.com/channel/${channelId}`, { headers: YT });
+	if (!response.ok) return '';
+	const found = /<meta property="og:image" content="(https:\/\/[^"]+)"/.exec(await response.text())?.[1];
+	return found ? decode(found) : '';
 }
 
 // Latest uploads from the public Atom feed (newest first); Shorts are recognised by their /shorts/ link
@@ -167,7 +206,7 @@ export async function tiktokLive({ fetchImpl }, username) {
 		// One room per live
 		id: String(user.roomId || room.startTime), title: room.title ?? '', game: '', viewers: room.liveRoomStats?.userCount ?? 0,
 		name: user.nickname || user.uniqueId, thumbnail: room.coverUrl ?? '', startedAt: room.startTime ? room.startTime * 1000 : null,
-		url: `https://www.tiktok.com/@${user.uniqueId}/live`,
+		url: `https://www.tiktok.com/@${user.uniqueId}/live`, avatar: user.avatarLarger || user.avatarMedium || user.avatarThumb || '',
 	};
 }
 

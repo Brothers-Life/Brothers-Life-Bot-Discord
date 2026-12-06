@@ -27,7 +27,7 @@ function str(value, max) {
 }
 
 // Besides https URLs: the avatar / server icon variables of welcome messages, the stream and feed variables, and attached files
-const URL_TOKEN = /^(\{(user\.avatar|server\.icon|thumbnail|url|(?:item|video)\.(?:lien|image)|flux\.lien)\}|attachment:\/\/[\w.-]+)$/;
+const URL_TOKEN = /^(\{(user\.avatar|server\.icon|thumbnail|url|avatar|channel|game\.image|chaine\.(?:avatar|lien)|(?:item|video)\.(?:lien|image)|flux\.lien)\}|attachment:\/\/[\w.-]+)$/;
 
 function url(value, label, uploads) {
 	if (!value) return null;
