@@ -17,6 +17,14 @@ export const LAST_MIGRATION = 'last-migration.json';
 // Written by launcher.js, read by the app at start: restore this backup before anything else
 export const RESTORE_REQUEST = 'restore-request.json';
 
+// Measurement series of the game telemetry: millions of rows (most of the database), rebuilt by themselves within
+// minutes and worthless for a rollback. Saving them made the backup before a migration last longer than the
+// host allows a start (the deploy was cancelled, then retried forever). Their tables come back empty on restore.
+export const SERIES_TABLES = new Set([
+	'tel_perf_metrics', 'tel_perf_windows', 'tel_perf_buckets', 'tel_profiler_runs', 'tel_db_table_stats',
+	'tel_server_logs', 'tel_health', 'tel_player_snapshots', 'tel_economy_snapshots', 'tel_business_history',
+]);
+
 // A SQL literal on one line
 export function literal(value) {
 	if (value === null || value === undefined) return 'NULL';
@@ -61,7 +69,7 @@ async function* dumpLines(db, schemaVersion) {
 		yield `-- Brothers Life database backup, ${new Date().toISOString()}`;
 		yield `-- schema:${schemaVersion ?? 0}`;
 		for (const name of await tablesInOrder(client)) {
-			if (name === 'schema_migrations') continue;
+			if (name === 'schema_migrations' || SERIES_TABLES.has(name)) continue;
 			// Read through a cursor, a few rows at a time: a big table (telemetry, stored files) never sits whole in memory
 			await client.query(`DECLARE dump_rows NO SCROLL CURSOR FOR SELECT * FROM ${name}`);
 			let columns = null;

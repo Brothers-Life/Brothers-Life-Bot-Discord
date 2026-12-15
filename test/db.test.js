@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSettings, openDb } from '../src/db/index.js';
-import { dumpDatabase, restoreDatabase, listBackups, LAST_MIGRATION, RESTORE_REQUEST } from '../src/db/dump.js';
+import { dumpDatabase, restoreDatabase, listBackups, LAST_MIGRATION, RESTORE_REQUEST, SERIES_TABLES } from '../src/db/dump.js';
 import { migrate, latestSchemaVersion, schemaVersion } from '../src/db/migrate.js';
 import { compile, bind } from '../src/db/sql.js';
 import { createScratchDatabase, openTestDb } from './db.js';
@@ -124,7 +124,11 @@ test('a backup restores every row, text with line breaks and binary data include
 	const dir = tmpDir();
 	await db.query('INSERT INTO settings (key, value) VALUES (?, ?), (?, ?)', 'a', '"ligne 1\nligne 2 ; DROP TABLE x;\n-- pas un commentaire"', 'b', '"é💬\'\\\\"');
 	await db.query('INSERT INTO files (id, kind, mime, size, gzip, data, created_at) VALUES (?, ?, ?, ?, 0, ?, 1)', 'upload:x', 'upload', 'image/png', 3, Buffer.from([0, 255, 10]));
+	// Telemetry measurement series are left out (they rebuild themselves), game events are kept
+	await db.query('INSERT INTO tel_perf_metrics (ts, metric, value) VALUES (now(), ?, ?)', 'server_up', 1);
+	await db.query('INSERT INTO tel_events (type, data) VALUES (?, ?)', 'event', '{}');
 	const file = await dumpDatabase(db, dir, { label: 'test', schemaVersion: latestSchemaVersion() });
+	assert.ok(SERIES_TABLES.has('tel_perf_metrics') && !SERIES_TABLES.has('tel_events'));
 	assert.equal(listBackups(dir)[0].schemaVersion, latestSchemaVersion());
 
 	await db.query('DELETE FROM settings');
@@ -135,6 +139,8 @@ test('a backup restores every row, text with line breaks and binary data include
 	assert.equal(rows[0].value, '"ligne 1\nligne 2 ; DROP TABLE x;\n-- pas un commentaire"');
 	assert.equal(rows[1].value, '"é💬\'\\\\"');
 	assert.deepEqual([...(await db.query('SELECT data FROM files'))[0].data], [0, 255, 10]);
+	assert.equal((await db.query('SELECT COUNT(*) AS n FROM tel_perf_metrics'))[0].n, 0);
+	assert.equal((await db.query('SELECT COUNT(*) AS n FROM tel_events'))[0].n, 1);
 	assert.equal(await schemaVersion(db), latestSchemaVersion());
 });
 
