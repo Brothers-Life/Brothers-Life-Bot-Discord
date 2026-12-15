@@ -610,3 +610,12 @@ test('characters deleted in the game leave the lists and the statistics, their h
 		await db.raw('DROP TABLE IF EXISTS fivem.players');
 	}
 });
+
+test('a game log row sent again and again is stored once', async () => {
+	const { db, telemetry } = await setup();
+	const invoice = { type: 'game_log', subtype: 'sky_phone_billing_invoices', ts: ago(30), data: { id: 'a1b2-uuid', amount: 500 } };
+	await telemetry.ingestBatch({ events: [invoice, invoice] });
+	await telemetry.ingestBatch({ events: [invoice, { ...invoice, data: { id: 'c3d4-uuid', amount: 500 } }] });
+	const rows = (await db.raw('SELECT data->>\'id\' AS id FROM tel_events WHERE subtype = \'sky_phone_billing_invoices\' ORDER BY id')).rows;
+	assert.deepEqual(rows.map(r => r.id), ['a1b2-uuid', 'c3d4-uuid']);
+});

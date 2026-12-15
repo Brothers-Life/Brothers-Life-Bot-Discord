@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { withoutSensitiveKeys } from './privacy.js';
 import { num, real, int, text } from './util.js';
 
@@ -5,9 +6,24 @@ import { num, real, int, text } from './util.js';
 // Port of handleBatch / handleEvent / handleDbSnapshot of bl-panel-api/server.js.
 
 const json = v => JSON.stringify(v ?? {});
+// A game log row already received is not stored again (bl_telemetry < 1.7.1 sent tables keyed by text ids again
+// and again: 20 invoices became 100 000 events a day)
+const REPEAT_WINDOW_MS = 24 * 3600_000;
+const REPEAT_MAX = 50_000;
 
 export function createIngest({ q, perf, snapshots, raiseAlert, now }) {
 	const anticheatCooldown = new Map();
+	const seenLogs = new Map();
+	// true when this exact game log row came in during the last 24 hours (memory of this process only)
+	function repeatedLog(ev, d) {
+		if (ev.type !== 'game_log') return false;
+		const key = createHash('sha1').update(`${ev.subtype ?? ''}\n${ev.citizenid ?? ''}\n${ev.ts ?? ''}\n${json(d)}`).digest('base64');
+		const at = now();
+		if (at - (seenLogs.get(key) ?? -Infinity) < REPEAT_WINDOW_MS) return true;
+		if (seenLogs.size >= REPEAT_MAX) seenLogs.clear();
+		seenLogs.set(key, at);
+		return false;
+	}
 	// Timestamps of the game are milliseconds; anything else is "now"
 	const tsOf = v => {
 		const n = Number(v);
@@ -61,6 +77,7 @@ export function createIngest({ q, perf, snapshots, raiseAlert, now }) {
 		// The license is only used to join sessions (kept in tel_sessions); event data never keeps it
 		const license = text(raw.license, 120);
 		const d = withoutSensitiveKeys(raw);
+		if (repeatedLog(ev, d)) return;
 		const cid = text(ev.citizenid ?? raw.citizenid, 60);
 		const name = text(ev.player_name ?? raw.player_name, 120);
 		const src = int(ev.src);
