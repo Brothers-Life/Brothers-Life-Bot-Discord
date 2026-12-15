@@ -158,7 +158,7 @@ test('a realistic batch fills every table; sessions join the character; identifi
 	assert.equal(await count('tel_db_snapshots'), 4);
 	assert.equal(await count('tel_db_table_stats'), 2);
 	// The table sizes are kept once an hour: a second reading right after adds nothing
-	await telemetry.ingestBatch({ events: [{ type: 'db_snapshot', data: { name: '_tables', label: 'Tables', kind: 'tables', columns: ['table', 'lignes', 'octets'], rows: [['players', 341, 1048576]] } }] });
+	await telemetry.ingestBatch({ events: [{ type: 'db_snapshot', data: { name: '_tables', label: 'Tables', kind: 'tables', columns: ['table', 'lignes', 'octets'], rows: [['players', 341, 1048576], ['player_vehicles', 900, 524288]] } }] });
 	assert.equal(await count('tel_db_table_stats'), 2);
 	// db_snapshot, perf_snapshot and profiler_snapshot are not copied into tel_events
 	assert.equal(await count('tel_events'), 14);
@@ -618,4 +618,24 @@ test('a game log row sent again and again is stored once', async () => {
 	await telemetry.ingestBatch({ events: [invoice, { ...invoice, data: { id: 'c3d4-uuid', amount: 500 } }] });
 	const rows = (await db.raw('SELECT data->>\'id\' AS id FROM tel_events WHERE subtype = \'sky_phone_billing_invoices\' ORDER BY id')).rows;
 	assert.deepEqual(rows.map(r => r.id), ['a1b2-uuid', 'c3d4-uuid']);
+});
+
+test('the copies of a game log sent in a loop are removed once, the first kept', async () => {
+	const { db, telemetry } = await setup();
+	const add = (subtype, data, ts = '2026-12-01T10:00:00Z') => db.raw('INSERT INTO tel_events (ts, type, subtype, data) VALUES ($1, \'game_log\', $2, $3)', [ts, subtype, JSON.stringify(data)]);
+	for (let i = 0; i < 4; i++) await add('sky_phone_billing_invoices', { id: 'a1b2-uuid', amount: 500 });
+	await add('sky_phone_billing_invoices', { id: 'c3d4-uuid', amount: 80 });
+	await add('sky_phone_billing_invoices', { id: 'c3d4-uuid', amount: 80 });
+	// Other tables are never touched, even identical rows
+	await add('job_safe_log', { id: 7 });
+	await add('job_safe_log', { id: 7 });
+	const first = Number((await db.raw('SELECT MIN(id) AS id FROM tel_events')).rows[0].id);
+
+	assert.equal(await telemetry.dedupeLoopedLogs(), 4);
+	const left = (await db.raw('SELECT id, subtype, data->>\'id\' AS ref FROM tel_events ORDER BY id')).rows;
+	assert.deepEqual(left.map(r => [r.subtype, r.ref]), [['sky_phone_billing_invoices', 'a1b2-uuid'], ['sky_phone_billing_invoices', 'c3d4-uuid'], ['job_safe_log', '7'], ['job_safe_log', '7']]);
+	assert.equal(Number(left[0].id), first, 'the first copy is the one kept');
+	// Done once: later rows are left to the ingestion
+	await add('sky_phone_billing_invoices', { id: 'a1b2-uuid', amount: 500 });
+	assert.equal(await telemetry.dedupeLoopedLogs(), 0);
 });

@@ -41,6 +41,10 @@ const CONFIG_TTL_MS = 15_000;
 const PURGE_BATCH = 10_000;
 const PURGE_PAUSE_MS = 250;
 const PURGE_MAX_BATCHES = 2000;
+// Game log tables bl_telemetry < 1.7.1 sent in a loop, and the removal of their copies
+const LOOPED_LOGS = ['sky_phone_billing_invoices'];
+const DEDUPE_KEY = 'telemetry.dedupe';
+const DEDUPE_STEP = 50_000;
 // Every metric the scraper has ever written (tick_bucket: older readings)
 const PERF_METRICS = ['tick_count', 'tick_sum_sec', 'tick_bucket', 'players_online', 'players_max', 'server_up'];
 
@@ -349,6 +353,36 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 
 	/* ---------------------------------- purge ---------------------------------- */
 
+	// Game log rows that bl_telemetry < 1.7.1 sent again and again (tables with text ids): the copies are removed
+	// once, a range of ids at a time, the first of each row kept. Progress is kept in the settings, so a restart
+	// goes on from there; new copies are refused at ingestion.
+	async function dedupeLoopedLogs({ maxMs = 5 * 60_000 } = {}) {
+		const state = await settings.get(DEDUPE_KEY, {});
+		if (state.done) return 0;
+		const top = Number((await raw('SELECT COALESCE(MAX(id), 0) AS id FROM tel_events')).rows[0].id);
+		const seen = new Set(state.seen ?? []);
+		const started = now();
+		let from = Number(state.from ?? 0);
+		let removed = 0;
+		while (from <= top && now() - started < maxMs) {
+			const to = from + DEDUPE_STEP;
+			const { rows } = await raw(`SELECT id, subtype, citizenid, (extract(epoch FROM ts) * 1000)::bigint AS t, data::text AS d FROM tel_events
+				WHERE id >= $1 AND id < $2 AND type = 'game_log' AND subtype = ANY($3) ORDER BY id`, [from, to, LOOPED_LOGS]);
+			const copies = [];
+			for (const r of rows) {
+				const key = crypto.createHash('sha1').update(`${r.subtype}\n${r.citizenid ?? ''}\n${r.t}\n${r.d}`).digest('base64');
+				if (seen.has(key)) copies.push(Number(r.id));
+				else seen.add(key);
+			}
+			if (copies.length) removed += (await raw('DELETE FROM tel_events WHERE id = ANY($1::bigint[])', [copies])).rowCount || 0;
+			from = to;
+			await settings.set(DEDUPE_KEY, { from, seen: [...seen].slice(0, 5000), removed: (state.removed ?? 0) + removed });
+			await new Promise(resolve => setTimeout(resolve, PURGE_PAUSE_MS));
+		}
+		if (from > top) await settings.set(DEDUPE_KEY, { done: true, removed: (state.removed ?? 0) + removed });
+		return removed;
+	}
+
 	async function purgeOld() {
 		const { retention } = await getConfig();
 		const removed = {};
@@ -648,12 +682,14 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		scrapeTick: () => scrapeOnce(),
 		// Every 60 s
 		alertsTick: () => alerts.check(),
-		// Daily
+		// Every hour (a daily run never came: every deploy restarts the count)
 		purgeTick: async () => {
 			const purged = await purgeOld();
+			purged.repeated_logs = await dedupeLoopedLogs();
 			await screen.purge();
 			return purged;
 		},
+		dedupeLoopedLogs,
 		// For tests and the status of the page
 		health: () => ({ lastScrapeOk }),
 		streamTick,

@@ -71,7 +71,7 @@ export function startTasks({ core, every }) {
 		// FiveM telemetry: server status and console, alerts, old rows
 		every(15_000, () => core.telemetry.scrapeTick(), 'Telemetry scrape failed', 'warn'),
 		every(60_000, () => core.telemetry.alertsTick(), 'Telemetry alerts failed'),
-		every(24 * HOUR, () => core.telemetry.purgeTick(), 'Telemetry purge failed'),
+		every(HOUR, () => core.telemetry.purgeTick(), 'Telemetry purge failed'),
 	];
 }
 
