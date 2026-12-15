@@ -41,6 +41,8 @@ const CONFIG_TTL_MS = 15_000;
 const PURGE_BATCH = 10_000;
 const PURGE_PAUSE_MS = 250;
 const PURGE_MAX_BATCHES = 2000;
+// Every metric the scraper has ever written (tick_bucket: older readings)
+const PERF_METRICS = ['tick_count', 'tick_sum_sec', 'tick_bucket', 'players_online', 'players_max', 'server_up'];
 
 function updateFamilies(body) {
 	const events = Array.isArray(body?.events) ? body.events : [];
@@ -353,9 +355,12 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		for (const table of Object.keys(RETENTION_DEFAULTS)) {
 			const days = Math.max(1, parseInt(retention[table], 10) || RETENTION_DEFAULTS[table]);
 			removed[table] = 0;
+			// The perf rows have no index on the date alone (too big to build): their purge goes through (metric, ts)
+			const byMetric = table === 'perf_metrics' ? ' AND metric = ANY($2)' : '';
+			const params = table === 'perf_metrics' ? [days, PERF_METRICS] : [days];
 			// By batches so that the database is never blocked
 			for (let i = 0; i < PURGE_MAX_BATCHES; i++) {
-				const r = await q(`DELETE FROM tel_${table} WHERE ctid IN (SELECT ctid FROM tel_${table} WHERE ts < now() - make_interval(days => $1) LIMIT ${PURGE_BATCH})`, [days]);
+				const r = await q(`DELETE FROM tel_${table} WHERE ctid IN (SELECT ctid FROM tel_${table} WHERE ts < now() - make_interval(days => $1)${byMetric} LIMIT ${PURGE_BATCH})`, params);
 				removed[table] += r.rowCount || 0;
 				if ((r.rowCount || 0) < PURGE_BATCH) break;
 				await new Promise(resolve => setTimeout(resolve, PURGE_PAUSE_MS));
