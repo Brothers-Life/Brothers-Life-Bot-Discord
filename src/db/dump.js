@@ -25,6 +25,15 @@ export const SERIES_TABLES = new Set([
 	'tel_server_logs', 'tel_health', 'tel_player_snapshots', 'tel_economy_snapshots', 'tel_business_history',
 ]);
 
+// Where the database is saved before a migration, or null. Only launcher.js reads these backups back (rollback
+// with the code), so without it they only delay the start: on a host like webgune a big database took longer to
+// save than the start is allowed, and the deploy was cancelled. BACKUP_BEFORE_MIGRATE=true|false forces it.
+export function migrationBackupDir(dataDir, { env = process.env, supervised = false } = {}) {
+	const forced = String(env.BACKUP_BEFORE_MIGRATE ?? '').trim().toLowerCase();
+	const enabled = forced ? forced === 'true' || forced === '1' : supervised;
+	return enabled ? path.join(dataDir, 'backups') : null;
+}
+
 // A SQL literal on one line
 export function literal(value) {
 	if (value === null || value === undefined) return 'NULL';

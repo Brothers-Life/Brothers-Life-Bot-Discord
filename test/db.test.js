@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createSettings, openDb } from '../src/db/index.js';
-import { dumpDatabase, restoreDatabase, listBackups, LAST_MIGRATION, RESTORE_REQUEST, SERIES_TABLES } from '../src/db/dump.js';
+import { dumpDatabase, restoreDatabase, listBackups, LAST_MIGRATION, RESTORE_REQUEST, SERIES_TABLES, migrationBackupDir } from '../src/db/dump.js';
 import { migrate, latestSchemaVersion, schemaVersion } from '../src/db/migrate.js';
 import { compile, bind } from '../src/db/sql.js';
 import { createScratchDatabase, openTestDb } from './db.js';
@@ -166,4 +166,11 @@ test('the database is saved before a migration, and a restore asked by the launc
 	assert.equal(fs.existsSync(path.join(backups, RESTORE_REQUEST)), false);
 	await reopened.close();
 	await restored.close();
+});
+
+test('the database is saved before a migration only for the launcher, unless forced', () => {
+	assert.equal(migrationBackupDir('/data', { env: {}, supervised: true }), path.join('/data', 'backups'));
+	assert.equal(migrationBackupDir('/data', { env: {}, supervised: false }), null);
+	assert.equal(migrationBackupDir('/data', { env: { BACKUP_BEFORE_MIGRATE: 'true' }, supervised: false }), path.join('/data', 'backups'));
+	assert.equal(migrationBackupDir('/data', { env: { BACKUP_BEFORE_MIGRATE: 'false' }, supervised: true }), null);
 });
