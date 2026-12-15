@@ -29,14 +29,18 @@ export const SETTINGS_KEY = 'telemetry.config';
 export const STREAM_INTERVAL_MS = 3000;
 // Tables purged by age and their default retention (days), as RETENTION_* of bl-panel-api
 export const RETENTION_DEFAULTS = {
-	events: 365, server_logs: 30, perf_metrics: 90, player_snapshots: 180, economy_snapshots: 365, vehicles_owned: 365,
-	alerts: 365, db_table_stats: 365, commands: 365, perf_windows: 90, perf_buckets: 90, profiler_runs: 90,
+	events: 365, server_logs: 30, perf_metrics: 30, player_snapshots: 180, economy_snapshots: 365, vehicles_owned: 365,
+	alerts: 365, db_table_stats: 30, commands: 365, perf_windows: 90, perf_buckets: 90, profiler_runs: 90,
 	business_history: 180, business_totals: 365, money_flows: 365, health: 90,
 };
 const ALERT_DEFAULTS = { errors5min: 25, moneyJump: 1_000_000, anticheatChannel: 'anticheat' };
 const DEFAULT_TIMEZONE = 'Europe/Paris';
 const CONFIG_TTL_MS = 15_000;
-const PURGE_BATCH = 50_000;
+// Purge by small batches with a pause: deleting millions of rows at once writes as much journal (WAL) on a
+// database disk that may be nearly full
+const PURGE_BATCH = 10_000;
+const PURGE_PAUSE_MS = 250;
+const PURGE_MAX_BATCHES = 2000;
 
 function updateFamilies(body) {
 	const events = Array.isArray(body?.events) ? body.events : [];
@@ -169,7 +173,7 @@ function parsePerf(body) {
 		bs.sort((a, b) => a.le - b.le);
 		metrics.push({ metric: 'tick_count', thread: name, value: counts[name] || 0 });
 		metrics.push({ metric: 'tick_sum_sec', thread: name, value: sums[name] || 0 });
-		for (const b of bs) if (Number.isFinite(b.le)) metrics.push({ metric: 'tick_bucket', thread: name, le: b.le, value: b.v });
+		// The histogram buckets (45 rows a reading, never read by any view) are not kept: they filled the database
 	}
 	return metrics;
 }
@@ -316,6 +320,9 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		const base = fivemBase.replace(/\/+$/, '');
 		const ts = now();
 		const insert = r => q('INSERT INTO tel_perf_metrics (ts, metric, thread, le, value) VALUES (to_timestamp($1/1000.0), $2, $3, $4, $5)', r);
+		// One statement for the whole reading
+		const insertAll = rows => q('INSERT INTO tel_perf_metrics (ts, metric, thread, le, value) SELECT to_timestamp(t / 1000.0), m, th, l, v FROM unnest($1::float8[], $2::text[], $3::text[], $4::float8[], $5::float8[]) AS x(t, m, th, l, v)',
+			[rows.map(r => r[0]), rows.map(r => r[1]), rows.map(r => r[2]), rows.map(r => r[3]), rows.map(r => r[4])]);
 		try {
 			const [perfR, dynR] = await Promise.all([
 				fetchImpl(`${base}/perf/`, { signal: AbortSignal.timeout(8000), redirect: 'error' }),
@@ -329,7 +336,7 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 				rows.push([ts, 'players_max', null, null, parseInt(dyn.sv_maxclients, 10) || 0]);
 			}
 			rows.push([ts, 'server_up', null, null, perfR.ok ? 1 : 0]);
-			for (const r of rows) await insert(r);
+			await insertAll(rows);
 			lastScrapeOk = ts;
 		}
 		catch {
@@ -346,11 +353,12 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		for (const table of Object.keys(RETENTION_DEFAULTS)) {
 			const days = Math.max(1, parseInt(retention[table], 10) || RETENTION_DEFAULTS[table]);
 			removed[table] = 0;
-			// By batches of 50,000 rows so that the database is never blocked
-			for (let i = 0; i < 400; i++) {
+			// By batches so that the database is never blocked
+			for (let i = 0; i < PURGE_MAX_BATCHES; i++) {
 				const r = await q(`DELETE FROM tel_${table} WHERE ctid IN (SELECT ctid FROM tel_${table} WHERE ts < now() - make_interval(days => $1) LIMIT ${PURGE_BATCH})`, [days]);
 				removed[table] += r.rowCount || 0;
 				if ((r.rowCount || 0) < PURGE_BATCH) break;
+				await new Promise(resolve => setTimeout(resolve, PURGE_PAUSE_MS));
 			}
 		}
 		return removed;

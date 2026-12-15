@@ -80,6 +80,17 @@ const timed = async (fn) => {
 	return { value, ms: Math.round(performance.now() - start) };
 };
 const ms = value => (value ? new Date(value).getTime() : null);
+// 1234567890 -> "1,1 Go"
+export function sizeText(bytes) {
+	const units = ['o', 'Ko', 'Mo', 'Go', 'To'];
+	let n = Number(bytes) || 0;
+	let i = 0;
+	while (n >= 1024 && i < units.length - 1) {
+		n /= 1024;
+		i++;
+	}
+	return `${n.toLocaleString('fr-FR', { maximumFractionDigits: n < 10 && i > 0 ? 1 : 0 })} ${units[i]}`;
+}
 
 // One card per service: state ok / warn / down / off (not configured), a sentence, a few figures.
 // A check that fails never fails the page: it becomes the "down" state of its card.
@@ -110,9 +121,13 @@ export function registerStatusRoutes(app, { core, runtime, fetchImpl = fetch, lo
 
 		async database() {
 			const { value, ms: latency } = await timed(() => row('SELECT pg_database_size(current_database()) AS size, (SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database()) AS connections, current_setting(\'server_version\') AS version'));
+			// What fills the disk: the biggest tables, indexes included (read from the catalog, instant)
+			const largest = await db.raw(`SELECT n.nspname AS schema, c.relname AS name, pg_total_relation_size(c.oid) AS size FROM pg_class c
+				JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind = 'r' AND n.nspname IN ('public', 'fivem') ORDER BY 3 DESC LIMIT 6`).then(r => r.rows, () => []);
 			return {
 				state: latency > 1000 ? 'warn' : 'ok', detail: latency > 1000 ? 'La base répond lentement.' : 'La base répond.',
 				metrics: { latency, size: Number(value.size ?? 0), connections: Number(value.connections ?? 0), version: String(value.version ?? '').split(' ')[0] },
+				items: largest.map(t => ({ label: `${t.schema === 'fivem' ? 'fivem.' : ''}${t.name}`, state: 'ok', value: sizeText(Number(t.size)) })),
 			};
 		},
 

@@ -26,6 +26,10 @@ export function createIngest({ q, perf, snapshots, raiseAlert, now }) {
 		[name, String(d.label || name).slice(0, 120), String(d.kind || 'table').slice(0, 20), Number.isInteger(d.pos) ? d.pos : null,
 			JSON.stringify(columns), JSON.stringify(rows)]);
 		if (name === '_tables') {
+			// One line per game table (about a thousand) each reading: kept once an hour only, the views compare with
+			// the sizes of 24 hours and 7 days ago and nothing finer
+			const last = (await q('SELECT MAX(ts) AS ts FROM tel_db_table_stats WHERE ts > now() - interval \'1 hour\'')).rows[0]?.ts;
+			if (last) return;
 			const list = rows.filter(Array.isArray);
 			await q('INSERT INTO tel_db_table_stats (table_name, rows, bytes) SELECT * FROM unnest($1::text[], $2::bigint[], $3::bigint[])',
 				[list.map(r => String(r[0]).slice(0, 120)), list.map(r => num(r[1])), list.map(r => num(r[2]))]);

@@ -157,6 +157,9 @@ test('a realistic batch fills every table; sessions join the character; identifi
 	assert.equal(await count('tel_profiler_runs'), 1);
 	assert.equal(await count('tel_db_snapshots'), 4);
 	assert.equal(await count('tel_db_table_stats'), 2);
+	// The table sizes are kept once an hour: a second reading right after adds nothing
+	await telemetry.ingestBatch({ events: [{ type: 'db_snapshot', data: { name: '_tables', label: 'Tables', kind: 'tables', columns: ['table', 'lignes', 'octets'], rows: [['players', 341, 1048576]] } }] });
+	assert.equal(await count('tel_db_table_stats'), 2);
 	// db_snapshot, perf_snapshot and profiler_snapshot are not copied into tel_events
 	assert.equal(await count('tel_events'), 14);
 	assert.deepEqual(calls.warnings, [], 'no query failed');
@@ -531,8 +534,7 @@ test('perf text of FiveM is parsed into tick metrics', () => {
 	assert.deepEqual(metrics, [
 		{ metric: 'tick_count', thread: 'svNetwork', value: 50 },
 		{ metric: 'tick_sum_sec', thread: 'svNetwork', value: 0.2 },
-		{ metric: 'tick_bucket', thread: 'svNetwork', le: 0.01, value: 45 },
-	]);
+	], 'histogram buckets are not kept (never read)');
 });
 
 test('last reading per character kept apart; online, peak, heat map and uptime come from the game health readings', async () => {
