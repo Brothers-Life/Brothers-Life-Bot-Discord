@@ -306,7 +306,8 @@ test('alert engine: anticheat console lines, error burst, money jump, server dow
 	await telemetry.scrapeTick();
 	const metrics = (await db.raw('SELECT metric, thread, le, value FROM tel_perf_metrics ORDER BY metric, le')).rows;
 	assert.ok(metrics.some(m => m.metric === 'players_online' && m.value === 12));
-	assert.ok(metrics.some(m => m.metric === 'tick_bucket' && m.thread === 'svMain' && m.le === 0.005));
+	assert.ok(metrics.some(m => m.metric === 'tick_count' && m.thread === 'svMain' && m.value === 100));
+	assert.ok(!metrics.some(m => m.metric === 'tick_bucket'), 'histogram buckets are not stored');
 	assert.ok(metrics.some(m => m.metric === 'server_up' && m.value === 1));
 	assert.ok(telemetry.health().lastScrapeOk);
 
