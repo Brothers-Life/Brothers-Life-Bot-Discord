@@ -535,6 +535,30 @@ test('perf text of FiveM is parsed into tick metrics', () => {
 	]);
 });
 
+test('last reading per character kept apart; online, peak, heat map and uptime come from the game health readings', async () => {
+	const { db, telemetry } = await setup();
+	const snapshot = (minutes, bank, job) => ({ type: 'player_snapshot', citizenid: CID, player_name: 'Jean Dupont', src: 5, ts: ago(minutes), data: { job, job_grade: 0, gang: 'none', cash: 0, bank, crypto: 0, online: true } });
+	await telemetry.ingestBatch({ events: [snapshot(10, 1000, 'police')] });
+	// An older reading arriving late changes nothing
+	await telemetry.ingestBatch({ events: [snapshot(30, 9_999_999, 'ambulance')] });
+	await telemetry.ingestBatch({ events: [snapshot(5, 2000, 'police')] });
+	const latest = (await db.raw('SELECT citizenid, bank, job FROM tel_player_latest')).rows;
+	assert.deepEqual(latest.map(r => [r.citizenid, Number(r.bank), r.job]), [[CID, 2000, 'police']]);
+	assert.deepEqual((await telemetry.players(admin, {})).players.map(p => [p.citizenid, Number(p.bank)]), [[CID, 2000]]);
+	assert.deepEqual((await telemetry.economy(admin, {})).top.map(p => Number(p.total)), [2000]);
+
+	// The panel cannot reach the server's HTTP port (only "down" scrapes), the game sends its readings every minute
+	await db.raw('INSERT INTO tel_perf_metrics (ts, metric, value) SELECT now() - make_interval(mins => g), \'server_up\', 0 FROM generate_series(0, 59) g');
+	await db.raw('INSERT INTO tel_health (ts, window_s, players, max_players) SELECT now() - make_interval(mins => g), 60, CASE WHEN g = 20 THEN 9 ELSE 3 END, 64 FROM generate_series(0, 59) g');
+	const overview = await telemetry.overview(admin, { hours: 24 });
+	assert.deepEqual([Number(overview.counts.online), Number(overview.counts.max), Number(overview.counts.up)], [3, 64, 1]);
+	assert.ok(overview.online.length > 0, 'players curve from the health readings');
+	const insights = await telemetry.insights(admin, { days: 7 });
+	assert.equal(Number(insights.peak.n), 9);
+	assert.ok(insights.heat.length > 0);
+	assert.ok(Number(insights.uptime.day) > 95, JSON.stringify(insights.uptime));
+});
+
 test('characters deleted in the game leave the lists and the statistics, their history stays', async () => {
 	const { db, telemetry } = await setup();
 	const snapshot = (citizenid, name, bank, extra = {}) => ({ type: 'player_snapshot', citizenid, player_name: name, src: 1, ts: ago(5), data: { job: 'police', job_grade: 1, gang: 'ballas', cash: 0, bank, crypto: 0, online: false, ...extra } });

@@ -6,6 +6,7 @@ import { createFivemData } from '../../src/core/fivemData.js';
 import { ForbiddenError, NotFoundError } from '../../src/core/errors.js';
 import { detailPayload, playerPayload } from '../../src/bot/fivemDataUi.js';
 import { peaks } from '../../src/core/fivem/serverReport.js';
+import { sessionEndMs } from '../../src/core/fivem/sql.js';
 
 const ALICE = '100000000000000002';
 const T = Date.parse('2026-10-20T20:00:00Z');
@@ -302,6 +303,22 @@ test('fivem data: staff duty per linked Discord, cut to the period, prefixes of 
 	assert.deepEqual(await data.staffDuty({ from: Date.now() - 100 * 86_400_000, to: Date.now() - 90 * 86_400_000 }), []);
 	const empty = await setup({ tables: false });
 	assert.deepEqual(await empty.data.staffDuty({ from: 0, to: Date.now() }), []);
+});
+
+test('fivem data: a session left open by a server restart stops counting, a live one counts up to now', async () => {
+	const { db, data } = await setup();
+	// Pedro: a closed session of 2 h and one opened 30 min ago, still open
+	const before = (await data.playSecondsByDiscord([ALICE]))[ALICE];
+	assert.ok(Math.abs(before - (2 * 3600 + 30 * 60)) < 10, String(before));
+	// The game's health reading says the server started 10 min ago: the open session is a leftover of the restart
+	await db.raw('INSERT INTO tel_health (ts, players, max_players, data) VALUES (now(), 0, 64, $1)', [JSON.stringify({ server_uptime_s: 600 })]);
+	const after = (await data.playSecondsByDiscord([ALICE]))[ALICE];
+	assert.ok(Math.abs(after - 2 * 3600) < 10, String(after));
+	// A session's end in JavaScript follows the same rule (live comes from onlineSession())
+	const ms = v => (v ? new Date(v).getTime() : null);
+	assert.equal(sessionEndMs({ joined_at: 1000, left_at: null, live: false }, 9000, ms), 1000);
+	assert.equal(sessionEndMs({ joined_at: 1000, left_at: null, live: true }, 9000, ms), 9000);
+	assert.equal(sessionEndMs({ joined_at: 1000, left_at: 5000 }, 9000, ms), 5000);
 });
 
 test('fivem data: in-game sanctions after an id, with the linked Discord', async () => {

@@ -3,7 +3,7 @@ import { ForbiddenError, NotFoundError, ValidationError } from './errors.js';
 import { LOG_SOURCES, sourceSelect } from './fivem/logSources.js';
 import { serverReport } from './fivem/serverReport.js';
 import { insightsReport } from './fivem/insights.js';
-import { mirrorQuery, seconds, unix, jfield, onlineSession } from './fivem/sql.js';
+import { mirrorQuery, seconds, unix, jfield, onlineSession, sessionEnd } from './fivem/sql.js';
 import { createCache } from './cache.js';
 
 definePermission('fivemdata.view', { label: 'Voir les fiches joueurs FiveM (personnages, métier, temps de jeu, sanctions en jeu)', category: 'FiveM' });
@@ -43,8 +43,8 @@ const json = (text, fallback = null) => {
 	}
 };
 const ms = value => (value ? new Date(value).getTime() : null);
-// Seconds a session lasted (still open: up to now)
-const played = (from, to) => seconds(from, `COALESCE(${to}, NOW())`);
+// Seconds a session lasted (still open: up to now if the player is in game, see sessionEnd)
+const played = (alias = '') => seconds(`${alias ? `${alias}.` : ''}joined_at`, sessionEnd(alias));
 
 // Read-only view of the FiveM (Qbox) database: player sheets for the staff, from the panel and the bot.
 // The game's tables are read from their mirror in PostgreSQL (schema "fivem", kept up to date by the bl_telemetry
@@ -196,7 +196,7 @@ export function createFivemData({ db, mirror, audit, logger = console, now = Dat
 		const staffLic = [...lic, ...lic.map(l => l.replace(/^license2?:/, ''))];
 		const money = (table, fn) => (canMoney ? when(table, fn) : []);
 		return Promise.all([
-			when('bl_mc_sessions', () => query(`SELECT ((joined_at AT TIME ZONE 'Europe/Paris')::date)::text AS d, COUNT(*) AS sessions, SUM(${played('joined_at', 'left_at')}) AS seconds
+			when('bl_mc_sessions', () => query(`SELECT ((joined_at AT TIME ZONE 'Europe/Paris')::date)::text AS d, COUNT(*) AS sessions, SUM(${played()}) AS seconds
 				FROM fivem.bl_mc_sessions WHERE user_id = ? AND joined_at > NOW() - INTERVAL '30 days' GROUP BY 1`, [userId])),
 			when('player_jobs_activity', () => query('SELECT citizenid, job, last_checkin, last_checkout FROM fivem.player_jobs_activity WHERE citizenid = ANY(?) ORDER BY last_checkin DESC NULLS LAST LIMIT 30', [cids])),
 			when('job_action_history', () => query('SELECT citizenid, job_name, action_label, amount, created_at FROM fivem.job_action_history WHERE citizenid = ANY(?) ORDER BY created_at DESC LIMIT 30', [cids])),
@@ -322,7 +322,7 @@ export function createFivemData({ db, mirror, audit, logger = console, now = Dat
 				query('SELECT userid, username, discord, license, license2 FROM fivem.users WHERE userid = ANY(?)', [userIds]),
 				query(`SELECT "userId", citizenid, charinfo, job, gang, last_updated${nameColumn} FROM fivem.players WHERE "userId" = ANY(?)`, [userIds]),
 				when('bl_mc_sessions', () => query(`
-					SELECT user_id, COUNT(*) AS count, MAX(joined_at) AS "lastJoin", SUM(${played('joined_at', 'left_at')}) AS seconds,
+					SELECT user_id, COUNT(*) AS count, MAX(joined_at) AS "lastJoin", SUM(${played()}) AS seconds,
 						COUNT(*) FILTER (WHERE ${onlineSession()}) AS online
 					FROM fivem.bl_mc_sessions WHERE user_id = ANY(?) GROUP BY user_id`, [userIds])),
 				groupsMap(),
@@ -356,7 +356,7 @@ export function createFivemData({ db, mirror, audit, logger = console, now = Dat
 		async playSecondsByDiscord(discordIds) {
 			const ids = [...new Set(discordIds.map(String).filter(id => SNOWFLAKE.test(id)))];
 			if (!ids.length || !(await enabled()) || !(await has('bl_mc_sessions'))) return {};
-			const rows = await query(`SELECT u.discord, SUM(${played('s.joined_at', 's.left_at')}) AS seconds
+			const rows = await query(`SELECT u.discord, SUM(${played('s')}) AS seconds
 				FROM fivem.users u JOIN fivem.bl_mc_sessions s ON s.user_id = u.userid WHERE u.discord = ANY(?) GROUP BY u.discord`, [ids.map(id => `discord:${id}`)]);
 			return Object.fromEntries(rows.map(r => [String(r.discord).replace(/^discord:/, ''), Number(r.seconds ?? 0)]));
 		},
@@ -442,8 +442,8 @@ export function createFivemData({ db, mirror, audit, logger = console, now = Dat
 
 			const [sessions, sessionTotals, sessionChars, vehicles, groupsRows, duty, jail, sanctions, bans, reports, properties, flows, premium, premiumLogs, skins] = await Promise.all([
 				when('bl_mc_sessions', () => query('SELECT id, joined_at, left_at, drop_reason, name FROM fivem.bl_mc_sessions WHERE user_id = ? ORDER BY joined_at DESC LIMIT 50', [userId])),
-				when('bl_mc_sessions', () => query(`SELECT COUNT(*) AS count, MIN(joined_at) AS first, SUM(${played('joined_at', 'left_at')}) AS seconds,
-					SUM(CASE WHEN joined_at > NOW() - INTERVAL '7 days' THEN ${played('joined_at', 'left_at')} ELSE 0 END) AS week,
+				when('bl_mc_sessions', () => query(`SELECT COUNT(*) AS count, MIN(joined_at) AS first, SUM(${played()}) AS seconds,
+					SUM(CASE WHEN joined_at > NOW() - INTERVAL '7 days' THEN ${played()} ELSE 0 END) AS week,
 					COUNT(*) FILTER (WHERE ${onlineSession()}) AS online FROM fivem.bl_mc_sessions WHERE user_id = ?`, [userId]), [{}]),
 				when('bl_mc_session_chars', () => query('SELECT sc.session_id, sc.citizenid FROM fivem.bl_mc_session_chars sc JOIN fivem.bl_mc_sessions s ON s.id = sc.session_id WHERE s.user_id = ? ORDER BY s.joined_at DESC LIMIT 100', [userId])),
 				when('player_vehicles', () => query(`SELECT citizenid, vehicle, plate, fakeplate, garage, fuel, engine, body, state, depotprice, drivingdistance, nickname, favorite, last_out_at, owner_job, owner_gang${inventoryColumns.map(c => `, ${c}`).join('')} FROM fivem.player_vehicles WHERE citizenid = ANY(?) OR license = ANY(?)`, [anyCid, anyLicense])),
@@ -672,12 +672,12 @@ export function createFivemData({ db, mirror, audit, logger = console, now = Dat
 			const [[counts], online, week, staff, jobs, topPlay] = await Promise.all([
 				query(`SELECT (SELECT COUNT(*) FROM fivem.users) AS accounts, ${(await has('players')) ? '(SELECT COUNT(*) FROM fivem.players)' : '0'} AS characters`),
 				when('bl_mc_sessions', () => query(`SELECT COUNT(DISTINCT user_id) AS n FROM fivem.bl_mc_sessions WHERE ${onlineSession()}`), [{ n: 0 }]),
-				when('bl_mc_sessions', () => query(`SELECT COUNT(DISTINCT user_id) AS players, SUM(${played('joined_at', 'left_at')}) AS seconds FROM fivem.bl_mc_sessions WHERE joined_at > NOW() - INTERVAL '7 days'`), [{}]),
+				when('bl_mc_sessions', () => query(`SELECT COUNT(DISTINCT user_id) AS players, SUM(${played()}) AS seconds FROM fivem.bl_mc_sessions WHERE joined_at > NOW() - INTERVAL '7 days'`), [{}]),
 				when('admindash_staff_sessions', () => query(`SELECT staff_name, role_name, SUM(${seconds('started_at', 'COALESCE(ended_at, last_seen_at)')}) AS seconds,
 					BOOL_OR(ended_at IS NULL AND last_seen_at > NOW() - INTERVAL '10 minutes') AS active
 					FROM fivem.admindash_staff_sessions WHERE started_at > NOW() - INTERVAL '30 days' GROUP BY staff_name, role_name ORDER BY seconds DESC NULLS LAST LIMIT 20`)),
 				when('player_groups', () => query('SELECT "group" AS name, type, COUNT(*) AS members FROM fivem.player_groups GROUP BY "group", type ORDER BY members DESC')),
-				when('bl_mc_sessions', () => query(`SELECT s.user_id, u.username, SUM(${played('s.joined_at', 's.left_at')}) AS seconds
+				when('bl_mc_sessions', () => query(`SELECT s.user_id, u.username, SUM(${played('s')}) AS seconds
 					FROM fivem.bl_mc_sessions s JOIN fivem.users u ON u.userid = s.user_id WHERE s.joined_at > NOW() - INTERVAL '30 days' GROUP BY s.user_id, u.username ORDER BY seconds DESC LIMIT 10`)),
 			]);
 			const groups = await groupsMap();

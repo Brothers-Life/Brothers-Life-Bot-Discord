@@ -1,4 +1,5 @@
 import { dayOf } from '../stats.js';
+import { onlineSession, sessionEndMs } from './sql.js';
 
 const H = 3_600_000;
 const DAY = 86_400_000;
@@ -113,7 +114,7 @@ export async function insightsReport({ query, when, groupsMap, canMoney, discord
 	const label = name => groups.get(name)?.label ?? name;
 
 	const [sessions, users, chars, staffSessions, reports, sanctions, vehicles, calls, health, weekStats, checkins, ticks, markets, balances] = await Promise.all([
-		when('bl_mc_sessions', () => query('SELECT user_id, joined_at, left_at FROM fivem.bl_mc_sessions WHERE joined_at > NOW() - INTERVAL \'120 days\' ORDER BY joined_at LIMIT 100000')),
+		when('bl_mc_sessions', () => query(`SELECT user_id, joined_at, left_at, ${onlineSession()} AS live FROM fivem.bl_mc_sessions WHERE joined_at > NOW() - INTERVAL '120 days' ORDER BY joined_at LIMIT 100000`)),
 		query('SELECT userid, username, discord FROM fivem.users'),
 		query('SELECT "userId", citizenid, charinfo, job, gang, money FROM fivem.players'),
 		when('admindash_staff_sessions', () => query('SELECT staff_name, started_at, COALESCE(ended_at, last_seen_at) AS ended FROM fivem.admindash_staff_sessions WHERE started_at > NOW() - INTERVAL \'30 days\'')),
@@ -132,7 +133,7 @@ export async function insightsReport({ query, when, groupsMap, canMoney, discord
 		canMoney ? when('sky_phone_crypto_balances', () => query('SELECT asset_id, COUNT(DISTINCT account_id) AS holders FROM fivem.sky_phone_crypto_balances WHERE available + locked > 0 GROUP BY asset_id')) : [],
 	]);
 
-	const intervals = sessions.map(s => [ms(s.joined_at), ms(s.left_at) ?? nowMs, s.user_id]).filter(([a, b]) => a && b >= a);
+	const intervals = sessions.map(s => [ms(s.joined_at), sessionEndMs(s, nowMs, ms), s.user_id]).filter(([a, b]) => a && b >= a);
 	const recent = intervals.filter(([, b]) => b >= from30);
 
 	// --- Attendance: DAU/WAU/MAU, concurrency per hour, session lengths, retention, churn

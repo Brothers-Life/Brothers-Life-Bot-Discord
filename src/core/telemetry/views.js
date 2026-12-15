@@ -31,6 +31,8 @@ const HITCH = /(\d+(?:\.\d+)?)\s*(?:ms|milliseconds)/i;
 // Bucket size (s) giving ~600 points per curve instead of thousands
 const bucketSec = (hours, min = 15) => Math.max(min, Math.round(hours * 3600 / 600));
 const hoursOf = (hours, def) => clampInt(hours, def, 1, 24 * 90);
+// A health reading of the game (one a minute) younger than this tells who is online right now
+const HEALTH_FRESH_MS = 3 * 60_000;
 // LIKE pattern matching the text as typed
 const like = term => `%${String(term).replace(/[\\%_]/g, c => `\\${c}`)}%`;
 
@@ -68,9 +70,14 @@ export function createViews({ q, getConfig, timezone, now }) {
 	async function overview({ hours } = {}) {
 		const h = hoursOf(hours, 24);
 		const b = bucketSec(h);
-		const [online, tick, counts, errors, up] = await Promise.all([
+		const [online, healthOnline, health, tick, counts, errors, up] = await Promise.all([
 			q(`SELECT floor(extract(epoch FROM ts) / ${b}) * ${b} * 1000 AS t, ROUND(AVG(value)::numeric, 1) AS value FROM tel_perf_metrics
 				 WHERE metric='players_online' AND ts > now() - interval '${h} hours' GROUP BY 1 ORDER BY 1`),
+			// Players counted by the game itself in its health reading (bl_telemetry ≥ 1.6, every minute): does not
+			// depend on the panel reaching the server's HTTP port, so it is preferred whenever it is there
+			q(`SELECT floor(extract(epoch FROM ts) / ${b}) * ${b} * 1000 AS t, ROUND(AVG(players)::numeric, 1) AS value FROM tel_health
+				 WHERE ts > now() - interval '${h} hours' AND players IS NOT NULL GROUP BY 1 ORDER BY 1`),
+			q('SELECT ts, players, max_players FROM tel_health ORDER BY ts DESC LIMIT 1'),
 			q(`SELECT floor(t / 1000 / ${b}) * ${b} * 1000 AS t, thread, AVG(ms) AS ms FROM (WITH s AS (SELECT ts, thread, value v FROM tel_perf_metrics WHERE metric='tick_sum_sec' AND ts > now() - interval '${h} hours'),
 							 c AS (SELECT ts, thread, value v FROM tel_perf_metrics WHERE metric='tick_count' AND ts > now() - interval '${h} hours')
 				 SELECT extract(epoch FROM s.ts)*1000 AS t, s.thread,
@@ -88,7 +95,14 @@ export function createViews({ q, getConfig, timezone, now }) {
 			q('SELECT ts, channel, line FROM tel_server_logs WHERE level=\'error\' ORDER BY ts DESC LIMIT 50'),
 			q(`SELECT extract(epoch FROM ts)*1000 AS t, value FROM tel_perf_metrics WHERE metric='server_up' AND ts > now() - interval '${h} hours' ORDER BY ts`),
 		]);
-		return { online: online.rows, tick: tick.rows, counts: counts.rows[0] || {}, errors: errors.rows, up: up.rows };
+		const c = { ...(counts.rows[0] || {}) };
+		const reading = health.rows[0];
+		if (reading && now() - new Date(reading.ts).getTime() < HEALTH_FRESH_MS) {
+			c.online = reading.players ?? c.online;
+			c.max = reading.max_players ?? c.max;
+			c.up = 1;
+		}
+		return { online: healthOnline.rows.length ? healthOnline.rows : online.rows, tick: tick.rows, counts: c, errors: errors.rows, up: up.rows };
 	}
 	async function economy({ hours } = {}) {
 		const h = hoursOf(hours, 24 * 7);
@@ -96,7 +110,7 @@ export function createViews({ q, getConfig, timezone, now }) {
 		const [mass, top, shops, purchases, flows, flowsByHour, latest, extra] = await Promise.all([
 			q(`SELECT floor(extract(epoch FROM ts) / ${bucketSec(h, 60)}) * ${bucketSec(h, 60)} * 1000 AS t, AVG(total_cash) AS total_cash, AVG(total_bank) AS total_bank
 				 FROM tel_economy_snapshots WHERE ts > now() - interval '${h} hours' GROUP BY 1 ORDER BY 1`),
-			q(`SELECT name, citizenid, cash, bank, cash+bank AS total FROM (SELECT DISTINCT ON (citizenid) citizenid, name, cash, bank FROM tel_player_snapshots ORDER BY citizenid, ts DESC) t${onlyExisting(r.known, 't', 'WHERE')} ORDER BY total DESC NULLS LAST LIMIT 20`),
+			q(`SELECT name, citizenid, cash, bank, cash+bank AS total FROM tel_player_latest t${onlyExisting(r.known, 't', 'WHERE')} ORDER BY total DESC NULLS LAST LIMIT 20`),
 			q(`SELECT COALESCE(shop,'?') AS shop, SUM(total) AS ca, COUNT(*) AS n FROM tel_purchases WHERE ts > now() - interval '${h} hours' GROUP BY 1 ORDER BY 2 DESC NULLS LAST LIMIT 15`),
 			q('SELECT ts, player_name, citizenid, shop, COALESCE(label,item) AS article, qty, total, currency FROM tel_purchases ORDER BY ts DESC LIMIT 100'),
 			q('SELECT ts, data->>\'kind\' AS kind, data->>\'from_cid\' AS from_cid, data->>\'to_cid\' AS to_cid, (data->>\'amount\')::numeric AS amount, data->>\'note\' AS note FROM tel_events WHERE subtype=\'bank_flow\' ORDER BY ts DESC LIMIT 100'),
@@ -134,8 +148,8 @@ export function createViews({ q, getConfig, timezone, now }) {
 		const s = String(term ?? '').trim().slice(0, 60);
 		const r = await roster();
 		const wanted = ['active', 'deleted', 'all'].includes(state) ? state : 'active';
-		const latest = `SELECT DISTINCT ON (citizenid) citizenid, name, job, gang, cash, bank, online, ts
-			FROM tel_player_snapshots ${s ? 'WHERE name ILIKE $1 OR citizenid ILIKE $1' : ''} ORDER BY citizenid, ts DESC`;
+		const latest = `SELECT citizenid, name, job, gang, cash, bank, online, ts
+			FROM tel_player_latest ${s ? 'WHERE name ILIKE $1 OR citizenid ILIKE $1' : ''}`;
 		const filter = !r.known || wanted === 'all' ? '' : ` WHERE ${wanted === 'deleted' ? 'NOT ' : ''}${stillThere('t')}`;
 		const params = s ? [like(s)] : [];
 		const [list, counts] = await Promise.all([
@@ -205,11 +219,12 @@ export function createViews({ q, getConfig, timezone, now }) {
 		return { actions: actions.rows, connections: connections.rows, explosions: explosions.rows, deathsByHour: deathsByHour.rows };
 	}
 	async function db() {
+		// Sizes 24 h and 7 days ago: one reading writes all its tables with the same ts (found through the ts index)
 		const [snaps, tables, day, week] = await Promise.all([
 			q('SELECT name, label, kind, pos, ts, columns, rows FROM tel_db_snapshots ORDER BY pos NULLS LAST, name'),
 			q('SELECT ts, rows FROM tel_db_snapshots WHERE name = \'_tables\''),
-			q('SELECT DISTINCT ON (table_name) table_name, rows FROM tel_db_table_stats WHERE ts <= now() - interval \'24 hours\' ORDER BY table_name, ts DESC'),
-			q('SELECT DISTINCT ON (table_name) table_name, rows FROM tel_db_table_stats WHERE ts <= now() - interval \'7 days\' ORDER BY table_name, ts DESC'),
+			q('SELECT table_name, rows FROM tel_db_table_stats WHERE ts = (SELECT MAX(ts) FROM tel_db_table_stats WHERE ts <= now() - interval \'24 hours\')'),
+			q('SELECT table_name, rows FROM tel_db_table_stats WHERE ts = (SELECT MAX(ts) FROM tel_db_table_stats WHERE ts <= now() - interval \'7 days\')'),
 		]);
 		const before = (stats) => Object.fromEntries(stats.rows.map((r) => [r.table_name, Number(r.rows)]));
 		const d1 = before(day);
@@ -262,14 +277,14 @@ export function createViews({ q, getConfig, timezone, now }) {
 		const d = clampInt(days, 7, 1, 90);
 		const tz = await timezone();
 		const r = await roster();
-		const [heat, jobs, gangs, killers, weapons, causes, peak, uptime] = await Promise.all([
+		const [heat, jobs, gangs, killers, weapons, causes, peak, uptime, healthHeat, healthPeak, healthUptime] = await Promise.all([
 			q(`SELECT extract(isodow FROM ts AT TIME ZONE '${tz}')::int AS dow, extract(hour FROM ts AT TIME ZONE '${tz}')::int AS hour,
 								ROUND(AVG(value)::numeric, 1) AS avg, MAX(value) AS max
 				 FROM tel_perf_metrics WHERE metric='players_online' AND ts > now() - interval '${d} days' GROUP BY 1,2`),
 			q(`SELECT COALESCE(NULLIF(job,''),'aucun') AS name, COUNT(*)::int AS n, (COUNT(*) FILTER (WHERE online))::int AS online
-				 FROM (SELECT DISTINCT ON (citizenid) citizenid, job, online FROM tel_player_snapshots ORDER BY citizenid, ts DESC) t${onlyExisting(r.known, 't', 'WHERE')} GROUP BY 1 ORDER BY 2 DESC LIMIT 12`),
+				 FROM tel_player_latest t${onlyExisting(r.known, 't', 'WHERE')} GROUP BY 1 ORDER BY 2 DESC LIMIT 12`),
 			q(`SELECT gang AS name, COUNT(*)::int AS n, (COUNT(*) FILTER (WHERE online))::int AS online
-				 FROM (SELECT DISTINCT ON (citizenid) citizenid, gang, online FROM tel_player_snapshots ORDER BY citizenid, ts DESC) t
+				 FROM tel_player_latest t
 				 WHERE gang IS NOT NULL AND gang NOT IN ('', 'none')${onlyExisting(r.known, 't')} GROUP BY 1 ORDER BY 2 DESC LIMIT 12`),
 			q(`SELECT killer_name AS name, MAX(killer_cid) AS citizenid, COUNT(*)::int AS n FROM tel_deaths
 				 WHERE killer_name IS NOT NULL AND killer_name <> '' AND ts > now() - interval '${d} days' GROUP BY 1 ORDER BY 3 DESC LIMIT 10`),
@@ -279,8 +294,27 @@ export function createViews({ q, getConfig, timezone, now }) {
 			q(`SELECT ROUND((100 * AVG(value) FILTER (WHERE ts > now() - interval '24 hours'))::numeric, 2) AS day,
 								ROUND((100 * AVG(value))::numeric, 2) AS period
 				 FROM tel_perf_metrics WHERE metric='server_up' AND ts > now() - interval '${d} days'`),
+			// Same three from the game's health readings (one a minute while the server runs), preferred when there
+			q(`SELECT extract(isodow FROM ts AT TIME ZONE '${tz}')::int AS dow, extract(hour FROM ts AT TIME ZONE '${tz}')::int AS hour,
+								ROUND(AVG(players)::numeric, 1) AS avg, MAX(players) AS max
+				 FROM tel_health WHERE players IS NOT NULL AND ts > now() - interval '${d} days' GROUP BY 1,2`),
+			q(`SELECT players AS n, ts FROM tel_health WHERE players IS NOT NULL AND ts > now() - interval '${d} days' ORDER BY players DESC, ts DESC LIMIT 1`),
+			// Minutes with a reading out of the minutes since the start of the period (or since the first reading)
+			q(`SELECT
+					LEAST(100, ROUND((100.0 * COUNT(DISTINCT date_trunc('minute', ts)) FILTER (WHERE ts > now() - interval '24 hours')
+						/ GREATEST(1, EXTRACT(EPOCH FROM now() - GREATEST(MIN(ts), now() - interval '24 hours')) / 60))::numeric, 2)) AS day,
+					LEAST(100, ROUND((100.0 * COUNT(DISTINCT date_trunc('minute', ts))
+						/ GREATEST(1, EXTRACT(EPOCH FROM now() - MIN(ts)) / 60))::numeric, 2)) AS period,
+					COUNT(*)::int AS n
+				 FROM tel_health WHERE ts > now() - interval '${d} days'`),
 		]);
-		return { days: d, tz, heat: heat.rows, jobs: jobs.rows, gangs: gangs.rows, killers: killers.rows, weapons: weapons.rows, causes: causes.rows, peak: peak.rows[0] || null, uptime: uptime.rows[0] || {} };
+		const fromHealth = healthUptime.rows[0]?.n > 0;
+		return {
+			days: d, tz, jobs: jobs.rows, gangs: gangs.rows, killers: killers.rows, weapons: weapons.rows, causes: causes.rows,
+			heat: fromHealth ? healthHeat.rows : heat.rows,
+			peak: (fromHealth ? healthPeak.rows[0] : peak.rows[0]) || null,
+			uptime: fromHealth ? { day: healthUptime.rows[0].day, period: healthUptime.rows[0].period } : uptime.rows[0] || {},
+		};
 	}
 	async function timeline({ cid: id, before: until, limit: max } = {}) {
 		const cid = cidOf(id);
@@ -327,8 +361,8 @@ export function createViews({ q, getConfig, timezone, now }) {
 		const none = { rows: [] };
 		const [found, logLines, chatLines, events] = await Promise.all([
 			q(`SELECT t.*, ${(await roster()).known ? `NOT ${stillThere('t')}` : 'NULL::boolean'} AS deleted FROM (
-					SELECT DISTINCT ON (citizenid) citizenid, name, job, gang, online, ts FROM tel_player_snapshots
-					WHERE name ILIKE $1 OR citizenid ILIKE $1 ORDER BY citizenid, ts DESC LIMIT 30) t`, [pattern]),
+					SELECT citizenid, name, job, gang, online, ts FROM tel_player_latest
+					WHERE name ILIKE $1 OR citizenid ILIKE $1 ORDER BY citizenid LIMIT 30) t`, [pattern]),
 			withLogs ? q('SELECT ts, channel, level, line FROM tel_server_logs WHERE ts > now() - make_interval(days => $2) AND line ILIKE $1 ORDER BY ts DESC LIMIT 150', [pattern, days]) : none,
 			withLogs ? q(`SELECT ts, citizenid, player_name, subtype, data->>'message' AS message FROM tel_events
 				 WHERE subtype IN ('chat', 'command') AND ts > now() - make_interval(days => $2) AND (data->>'message' ILIKE $1 OR player_name ILIKE $1)
@@ -372,7 +406,7 @@ export function createViews({ q, getConfig, timezone, now }) {
 								SUM((data->>'amount')::numeric) AS total, COUNT(*)::int AS n
 				 FROM tel_events WHERE subtype = 'bank_flow' AND ts > now() - make_interval(days => $1) GROUP BY 1, 2 ORDER BY 1`, [d]),
 			q(`SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY w) AS median, AVG(w) AS mean, COUNT(*)::int AS n FROM (
-					 SELECT DISTINCT ON (citizenid) citizenid, COALESCE(cash, 0) + COALESCE(bank, 0) AS w FROM tel_player_snapshots ORDER BY citizenid, ts DESC) t${onlyExisting((await roster()).known, 't', 'WHERE')}`),
+					 SELECT citizenid, COALESCE(cash, 0) + COALESCE(bank, 0) AS w FROM tel_player_latest) t${onlyExisting((await roster()).known, 't', 'WHERE')}`),
 		]);
 		return { days: d, daily: days.rows, flows: flows.rows, wealth: median.rows[0] || {} };
 	}

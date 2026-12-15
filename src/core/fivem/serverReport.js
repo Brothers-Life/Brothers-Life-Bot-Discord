@@ -1,4 +1,4 @@
-import { unix, seconds, onlineSession } from './sql.js';
+import { unix, seconds, onlineSession, sessionEnd, sessionEndMs } from './sql.js';
 
 const ms = value => (value ? new Date(value).getTime() : null);
 const num = value => Number(value ?? 0);
@@ -25,7 +25,7 @@ export function peaks(sessions, nowMs) {
 	const events = [];
 	for (const s of sessions) {
 		const start = ms(s.joined_at);
-		const end = ms(s.left_at) ?? nowMs;
+		const end = sessionEndMs(s, nowMs, ms);
 		if (!start || end < start) continue;
 		events.push([start, 1], [end, -1]);
 	}
@@ -60,7 +60,7 @@ export async function serverReport({ query, when, groupsMap, canMoney, now = Dat
 		safezones, safezoneVisits, harvestZones, harvestTop, counts,
 		staffRoles, staffSessions, staffActions, staffSanctions, staffReports, staffMessages,
 	] = await Promise.all([
-		when('bl_mc_sessions', () => query(`SELECT user_id, joined_at, left_at FROM fivem.bl_mc_sessions WHERE joined_at > NOW() - ${days30} OR left_at IS NULL ORDER BY joined_at LIMIT 20000`)),
+		when('bl_mc_sessions', () => query(`SELECT user_id, joined_at, left_at, ${onlineSession()} AS live FROM fivem.bl_mc_sessions WHERE joined_at > NOW() - ${days30} OR left_at IS NULL ORDER BY joined_at LIMIT 20000`)),
 		// The day as text: a DATE would come back as a local midnight and could shift by one day
 		when('bl_mc_sessions', () => query(`SELECT to_char(${paris('f')}, 'YYYY-MM-DD') AS d, COUNT(*) AS n FROM (SELECT MIN(joined_at) AS f FROM fivem.bl_mc_sessions GROUP BY user_id) x WHERE f > NOW() - ${days30} GROUP BY 1`)),
 		// Monday = 0, like WEEKDAY() before
@@ -69,7 +69,7 @@ export async function serverReport({ query, when, groupsMap, canMoney, now = Dat
 		when('bl_mc_sessions', () => query(`SELECT LEFT(drop_reason, 80) AS reason, COUNT(*) AS n FROM fivem.bl_mc_sessions WHERE drop_reason IS NOT NULL AND drop_reason <> '' AND joined_at > NOW() - ${days30} GROUP BY 1 ORDER BY n DESC LIMIT 10`)),
 		when('bl_mc_sessions', () => query(`SELECT s.user_id, u.username, s.joined_at FROM fivem.bl_mc_sessions s JOIN fivem.users u ON u.userid = s.user_id WHERE ${onlineSession('s')} ORDER BY s.joined_at`)),
 		when('bl_mc_sessions', () => query(`SELECT COUNT(*) AS sessions, COUNT(DISTINCT user_id) AS players, AVG(${seconds('joined_at', 'left_at')}) AS "avgSeconds",
-			SUM(${seconds('joined_at', 'COALESCE(left_at, NOW())')}) AS seconds FROM fivem.bl_mc_sessions WHERE joined_at > NOW() - ${days30}`), [{}]),
+			SUM(${seconds('joined_at', sessionEnd())}) AS seconds FROM fivem.bl_mc_sessions WHERE joined_at > NOW() - ${days30}`), [{}]),
 
 		when('player_groups', () => query('SELECT "group" AS name, type, COUNT(*) AS members FROM fivem.player_groups GROUP BY "group", type')),
 		// The duty flag stays set in the character sheet after a disconnection: only connected accounts count.
@@ -131,7 +131,7 @@ export async function serverReport({ query, when, groupsMap, canMoney, now = Dat
 		const entry = perDay.get(day) ?? { players: new Set(), sessions: 0, seconds: 0 };
 		entry.players.add(s.user_id);
 		entry.sessions += 1;
-		entry.seconds += Math.max(0, ((ms(s.left_at) ?? nowMs) - ms(s.joined_at)) / 1000);
+		entry.seconds += Math.max(0, (sessionEndMs(s, nowMs, ms) - ms(s.joined_at)) / 1000);
 		perDay.set(day, entry);
 	}
 	const newByDay = new Map(firsts.map(f => [isoDay(ms(f.d)), num(f.n)]));

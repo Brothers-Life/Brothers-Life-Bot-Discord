@@ -9,7 +9,8 @@ import { ForbiddenError, NotFoundError, ValidationError } from '../errors.js';
 export const SCREEN_MAX_SECONDS = 600;
 // What the game is asked to send: 720p, 30 pictures per second
 export const SCREEN_FORMAT = { fps: 30, width: 1280, bitrate: 1_800_000 };
-const MIME = /^video\/webm(;\s*codecs="?(vp8|vp9|vp09[.\w]*|avc1[.\w]*|h264)"?)?$/i;
+// WebM video, with an Opus sound track or not (the sound is played only when the stream carries one)
+const MIME = /^video\/webm(;\s*codecs="?(vp8|vp9|vp09[.\w]*|avc1[.\w]*|h264)(,\s*opus)?"?)?$/i;
 
 const hash = key => createHash('sha256').update(String(key)).digest('hex');
 const control = message => Buffer.from(JSON.stringify(message));

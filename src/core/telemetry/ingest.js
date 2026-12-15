@@ -82,6 +82,11 @@ export function createIngest({ q, perf, snapshots, raiseAlert, now }) {
 			if (!cid) break;
 			await q('INSERT INTO tel_player_snapshots (ts, citizenid, name, job, job_grade, gang, cash, bank, crypto, online, data) VALUES (to_timestamp($1/1000.0), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',
 				[ts, cid, name, text(d.job, 60), int(d.job_grade), text(d.gang, 60), num(d.cash), num(d.bank), real(d.crypto), Boolean(d.online), json(d.extra)]);
+			// Last reading of the character (read by the views): an older reading arriving late never replaces it
+			await q(`INSERT INTO tel_player_latest AS l (ts, citizenid, name, job, job_grade, gang, cash, bank, crypto, online) VALUES (to_timestamp($1/1000.0), $2, $3, $4, $5, $6, $7, $8, $9, $10)
+				ON CONFLICT (citizenid) DO UPDATE SET ts = EXCLUDED.ts, name = EXCLUDED.name, job = EXCLUDED.job, job_grade = EXCLUDED.job_grade, gang = EXCLUDED.gang,
+					cash = EXCLUDED.cash, bank = EXCLUDED.bank, crypto = EXCLUDED.crypto, online = EXCLUDED.online WHERE l.ts <= EXCLUDED.ts`,
+			[ts, cid, name, text(d.job, 60), int(d.job_grade), text(d.gang, 60), num(d.cash), num(d.bank), real(d.crypto), Boolean(d.online)]);
 			break;
 		case 'purchase':
 			await q('INSERT INTO tel_purchases (ts, citizenid, player_name, shop, item, label, qty, unit_price, total, currency, data) VALUES (to_timestamp($1/1000.0), $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)',

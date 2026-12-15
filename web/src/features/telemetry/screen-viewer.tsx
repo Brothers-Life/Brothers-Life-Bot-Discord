@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Maximize, MonitorPlay, Square } from 'lucide-react'
+import { Maximize, MonitorPlay, Square, Volume2, VolumeX } from 'lucide-react'
 import { api, errorMessage } from '@/lib/api'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -15,6 +15,8 @@ const KEEP_BEHIND = 20
 function useScreenStream(cid: string, video: React.RefObject<HTMLVideoElement | null>) {
   const [phase, setPhase] = useState<Phase>('asking')
   const [message, setMessage] = useState('')
+  // The game may send a sound track (Opus) with the picture
+  const [audio, setAudio] = useState(false)
 
   useEffect(() => {
     let socket: WebSocket | null = null
@@ -100,6 +102,7 @@ function useScreenStream(cid: string, video: React.RefObject<HTMLVideoElement | 
         if (control.type === 'asked') setPhase('waiting')
         if (control.type === 'live' && control.mime) {
           open(control.mime)
+          setAudio(/opus/i.test(control.mime))
           setPhase('live')
           // The game said it films, but no picture came through
           window.setTimeout(() => {
@@ -122,12 +125,20 @@ function useScreenStream(cid: string, video: React.RefObject<HTMLVideoElement | 
     }
   }, [cid, video])
 
-  return { phase, message }
+  return { phase, message, audio }
 }
 
 function Viewer({ cid, name, onClose }: { cid: string; name: string; onClose: () => void }) {
   const video = useRef<HTMLVideoElement | null>(null)
-  const { phase, message } = useScreenStream(cid, video)
+  const { phase, message, audio } = useScreenStream(cid, video)
+  const [muted, setMuted] = useState(true)
+  const toggleSound = () => {
+    const el = video.current
+    if (!el) return
+    el.muted = !muted
+    setMuted(!muted)
+    void el.play().catch(() => undefined)
+  }
   const waiting = phase === 'asking' || phase === 'waiting'
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -137,7 +148,7 @@ function Viewer({ cid, name, onClose }: { cid: string; name: string; onClose: ()
             {phase === 'live' && <span className='live-dot size-2.5 rounded-full bg-destructive' aria-hidden />}
             Écran de {name}
           </DialogTitle>
-          <DialogDescription>Image du jeu en direct, sans le son ni les fenêtres par-dessus le jeu. Cette vue est notée dans les actions du staff.</DialogDescription>
+          <DialogDescription>{audio ? 'Image et son du jeu en direct, sans les fenêtres par-dessus le jeu.' : 'Image du jeu en direct, sans le son ni les fenêtres par-dessus le jeu.'} Cette vue est notée dans les actions du staff.</DialogDescription>
         </DialogHeader>
         <div className='relative grid aspect-video w-full place-items-center overflow-hidden rounded-lg border bg-black'>
           <video ref={video} muted playsInline autoPlay className='size-full object-contain' />
@@ -150,6 +161,7 @@ function Viewer({ cid, name, onClose }: { cid: string; name: string; onClose: ()
           )}
         </div>
         <div className='flex flex-wrap justify-end gap-2'>
+          {phase === 'live' && audio && <Button variant='outline' onClick={toggleSound}>{muted ? <><VolumeX /> Activer le son</> : <><Volume2 /> Couper le son</>}</Button>}
           {phase === 'live' && <Button variant='outline' onClick={() => void video.current?.requestFullscreen?.()}><Maximize /> Plein écran</Button>}
           <Button variant={waiting || phase === 'live' ? 'destructive' : 'outline'} onClick={onClose}><Square /> {waiting || phase === 'live' ? 'Arrêter' : 'Fermer'}</Button>
         </div>

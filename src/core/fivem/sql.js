@@ -51,3 +51,14 @@ export function onlineSession(alias = '') {
 		SELECT h.ts - make_interval(secs => (h.data->>'server_uptime_s')::double precision) - INTERVAL '2 minutes'
 		FROM tel_health h WHERE jsonb_typeof(h.data->'server_uptime_s') = 'number' ORDER BY h.ts DESC LIMIT 1), '-infinity'::timestamptz)`;
 }
+
+// End of a session of fivem.bl_mc_sessions for the play time: its end, now if the player is still in game, and
+// its start otherwise (an open session of someone gone was left by a crash or a restart: its real end is unknown,
+// counting it up to now made play times grow for ever).
+export function sessionEnd(alias = '') {
+	const s = alias ? `${alias}.` : '';
+	return `COALESCE(${s}left_at, CASE WHEN ${onlineSession(alias)} THEN NOW() ELSE ${s}joined_at END)`;
+}
+
+// Same rule in JavaScript, for sessions read with `${onlineSession()} AS live`
+export const sessionEndMs = (session, nowMs, ms) => ms(session.left_at) ?? (session.live === false ? ms(session.joined_at) : nowMs);
