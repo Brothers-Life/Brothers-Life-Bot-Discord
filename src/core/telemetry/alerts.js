@@ -12,6 +12,14 @@ export const ALERT_KINDS = {
 	money_jump: 'Saut d’argent',
 };
 
+// The same alert repeated in a short time is one row (first time, last time, count, times of each repeat):
+// the text is written once. A group stays open while repeats come within its window, a day at most.
+export const GROUP_MAX_MS = 24 * 3600_000;
+// Times of the repeats kept in data.times (seconds), the count goes on beyond
+export const GROUP_MAX_TIMES = 500;
+// A repeated alert is sent again on Discord and to the panel when it reaches these counts only
+const MILESTONES = new Set([10, 100, 1000, 10_000]);
+
 const SEVERITY_COLOR = { critical: 'danger', warn: 'warning', info: 'info', ok: 'success' };
 const fmtMoney = v => `${new Intl.NumberFormat('fr-FR').format(Math.round(Number(v) || 0))} $`;
 const stripColors = s => String(s ?? '').replace(/\^\d/g, '');
@@ -20,18 +28,12 @@ export function createAlerts({ q, getConfig, logs, notify, now, logger }) {
 	// In memory, as in the original: the process running the ticks (the bot) owns it
 	const state = { serverDown: null, lastErrorBurst: 0, lastLogId: null, lastMoneyCheck: null, moneyCooldown: new Map() };
 
-	async function raiseAlert(kind, severity, title, detail, citizenid = null, data = {}) {
-		const safeTitle = scrub(String(title)).slice(0, 250);
-		const safeDetail = detail ? scrub(String(detail)) : null;
-		const r = await q('INSERT INTO tel_alerts (kind, severity, title, detail, citizenid, data) VALUES ($1, $2, $3, $4, $5, $6) RETURNING id',
-			[kind, severity, safeTitle, safeDetail, citizenid, JSON.stringify(scrub(data ?? {}))]);
-		const id = r.rows[0]?.id;
-		if (!id) return null;
+	async function send(kind, severity, title, detail) {
 		let sent = [];
 		try {
 			sent = await logs?.log(null, 'telemetry', {
-				title: safeTitle,
-				description: (safeDetail || '').slice(0, 2000) || undefined,
+				title,
+				description: (detail || '').slice(0, 2000) || undefined,
 				color: SEVERITY_COLOR[severity] ?? 'warning',
 				footer: ALERT_KINDS[kind] ?? kind,
 			}, kind) ?? [];
@@ -39,8 +41,42 @@ export function createAlerts({ q, getConfig, logs, notify, now, logger }) {
 		catch (error) {
 			logger?.warn?.('Telemetry alert log failed:', error?.message ?? error);
 		}
-		notify({ type: 'telemetry_alert', permission: 'telemetry.view', title: safeTitle, body: safeDetail ? safeDetail.slice(0, 300) : null, url: '/telemetry/alerts' });
-		if (sent.length) await q('UPDATE tel_alerts SET notified = true WHERE id = $1', [id]);
+		notify({ type: 'telemetry_alert', permission: 'telemetry.view', title, body: detail ? detail.slice(0, 300) : null, url: '/telemetry/alerts' });
+		return sent.length > 0;
+	}
+
+	// One more time for the open group `group` (seen in the last `windowMs`): count + n, last time, time of the
+	// repeat. Returns { id, count, data } of the group, or null when no group is open (a new alert must be raised).
+	async function repeat(group, { windowMs = 10 * 60_000, at = now(), n = 1 } = {}) {
+		if (!group) return null;
+		const seconds = Math.round(at / 1000);
+		const r = await q(`UPDATE tel_alerts SET count = count + $2, last_ts = GREATEST(COALESCE(last_ts, ts), to_timestamp($3)),
+				data = jsonb_set(COALESCE(data, '{}'::jsonb), '{times}', CASE WHEN jsonb_array_length(COALESCE(data->'times', '[]'::jsonb)) < $4
+					THEN COALESCE(data->'times', '[]'::jsonb) || to_jsonb($3::bigint) ELSE data->'times' END)
+			WHERE id = (SELECT id FROM tel_alerts WHERE group_key = $1 AND ts > to_timestamp($3) - make_interval(secs => $5)
+				AND COALESCE(last_ts, ts) > to_timestamp($3) - make_interval(secs => $6) ORDER BY id DESC LIMIT 1)
+			RETURNING id, kind, severity, title, count, data`, [group, n, seconds, GROUP_MAX_TIMES, GROUP_MAX_MS / 1000, windowMs / 1000]);
+		const row = r.rows[0];
+		if (!row) return null;
+		const count = Number(row.count);
+		// Crossing 10, 100, 1000…: said once on Discord and in the panel
+		const crossed = [...MILESTONES].find(m => count >= m && count - n < m);
+		if (crossed) await send(row.kind, row.severity, `${row.title} (×${count})`, `Répété ${count} fois depuis la première détection.`);
+		return { id: Number(row.id), count, data: row.data };
+	}
+
+	// opts.group: alerts of the same group within opts.windowMs are counted on one row (see repeat)
+	async function raiseAlert(kind, severity, title, detail, citizenid = null, data = {}, { group = null, windowMs, at = now(), n = 1 } = {}) {
+		if (group && await repeat(group, { windowMs, at, n })) return null;
+		const safeTitle = scrub(String(title)).slice(0, 250);
+		const safeDetail = detail ? scrub(String(detail)) : null;
+		const seconds = Math.round(at / 1000);
+		const r = await q(`INSERT INTO tel_alerts (ts, kind, severity, title, detail, citizenid, data, group_key, count, last_ts)
+			VALUES (to_timestamp($8), $1, $2, $3, $4, $5, $6, $7, $9, to_timestamp($8)) RETURNING id`,
+		[kind, severity, safeTitle, safeDetail, citizenid, JSON.stringify(scrub({ ...(data ?? {}), ...(group ? { times: [seconds] } : {}) })), group, seconds, n]);
+		const id = r.rows[0]?.id;
+		if (!id) return null;
+		if (await send(kind, severity, safeTitle, safeDetail)) await q('UPDATE tel_alerts SET notified = true WHERE id = $1', [id]);
 		return Number(id);
 	}
 
@@ -70,7 +106,7 @@ export function createAlerts({ q, getConfig, logs, notify, now, logger }) {
 			const n = e.rows[0]?.n || 0;
 			if (n >= cfg.errors5min) {
 				state.lastErrorBurst = at;
-				await raiseAlert('error_burst', 'warn', `${n} erreurs console en 5 minutes`, `Canaux : ${(e.rows[0].channels || []).filter(Boolean).join(', ')}`, null, { n });
+				await raiseAlert('error_burst', 'warn', `${n} erreurs console en 5 minutes`, `Canaux : ${(e.rows[0].channels || []).filter(Boolean).join(', ')}`, null, { n }, { group: 'error_burst', windowMs: 60 * 60_000 });
 			}
 		}
 
@@ -84,8 +120,10 @@ export function createAlerts({ q, getConfig, logs, notify, now, logger }) {
 				[state.lastLogId, `%${cfg.anticheatChannel}%`]);
 			state.lastLogId = (await maxId()) || state.lastLogId;
 			const lines = ac.rows.map(r => stripColors(r.line).trim());
-			if (lines.length === 1) await raiseAlert('anticheat', 'critical', 'Anticheat', lines[0]);
-			else if (lines.length > 1) await raiseAlert('anticheat', 'critical', `Anticheat : ${lines.length} détections`, lines.slice(0, 8).map(l => `• ${l.slice(0, 200)}`).join('\n'), null, { n: lines.length });
+			// Console detections in a row are counted on one alert: the lines stay in the console logs
+			const group = { group: 'anticheat:console', windowMs: 10 * 60_000, n: lines.length };
+			if (lines.length === 1) await raiseAlert('anticheat', 'critical', 'Anticheat (console)', lines[0], null, {}, group);
+			else if (lines.length > 1) await raiseAlert('anticheat', 'critical', 'Anticheat (console)', lines.slice(0, 8).map(l => `• ${l.slice(0, 200)}`).join('\n'), null, {}, group);
 		}
 
 		// 4) Money jump between two snapshots of a player (30 min cooldown per player). Snapshots carry the game's
@@ -105,9 +143,10 @@ export function createAlerts({ q, getConfig, logs, notify, now, logger }) {
 			if (state.moneyCooldown.size > 5000) state.moneyCooldown.clear();
 			state.moneyCooldown.set(j.citizenid, at);
 			await raiseAlert('money_jump', 'warn', `Saut d’argent : ${j.name || j.citizenid} +${fmtMoney(j.jump)}`,
-				`${fmtMoney(j.prev)} → ${fmtMoney(j.total)} (citizenid ${j.citizenid})`, j.citizenid, { prev: j.prev, total: j.total, jump: j.jump });
+				`${fmtMoney(j.prev)} → ${fmtMoney(j.total)} (citizenid ${j.citizenid})`, j.citizenid, { prev: j.prev, total: j.total, jump: j.jump },
+				{ group: `money_jump:${j.citizenid}`, windowMs: 3 * 3600_000 });
 		}
 	}
 
-	return { raiseAlert, check, state };
+	return { raiseAlert, repeat, check, state };
 }

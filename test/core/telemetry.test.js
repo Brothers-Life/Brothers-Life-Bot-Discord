@@ -128,9 +128,9 @@ test('config: validated, partial updates, audit', async () => {
 	assert.equal(cfg.alerts.moneyJump, 500000);
 	assert.equal(cfg.alerts.errors5min, 25);
 	assert.equal(cfg.retention.server_logs, 7);
-	assert.equal(cfg.retention.events, 90);
+	assert.equal(cfg.retention.events, 180);
 	// Game logs never kept longer than the cap (fixed 5 GB database disk)
-	assert.equal((await telemetry.setConfig(admin, { retention: { events: 365, server_logs: 400 } })).retention.events, 90);
+	assert.equal((await telemetry.setConfig(admin, { retention: { events: 400, server_logs: 400 } })).retention.events, 365);
 	assert.equal((await telemetry.config(admin)).retention.server_logs, 30);
 	await telemetry.setConfig(admin, { retention: { server_logs: 7 } });
 	assert.equal(cfg.timezone, 'America/Montreal');
@@ -272,13 +272,20 @@ test('permissions: each view checks its permission; search hides console and cha
 	await assert.rejects(telemetry.timeline(viewer, { cid: CID, before: 'pas une date' }), ValidationError);
 });
 
-test('anticheat event: alert stored, sent as a telemetry log and a panel notification, 2 min cooldown', async () => {
+test('anticheat event: alert stored, sent as a telemetry log and a panel notification, repeats counted on it', async () => {
 	const { db, telemetry, calls } = await setup();
 	const event = { type: 'anticheat', src: 7, citizenid: CID, player_name: 'Jean Dupont', data: { reason: 'noclip', details: { vitesse: 42, ip: IP } } };
-	await telemetry.ingestBatch({ events: [event] });
-	await telemetry.ingestBatch({ events: [event] });
+	await telemetry.ingestBatch({ events: [{ ...event, ts: ago(3) }] });
+	await telemetry.ingestBatch({ events: [{ ...event, ts: ago(2) }, { ...event, ts: ago(1) }] });
 	const alerts = (await db.raw('SELECT * FROM tel_alerts')).rows;
 	assert.equal(alerts.length, 1);
+	// One row: first time, last time, how many, the time of each
+	assert.equal(alerts[0].count, 3);
+	assert.equal(alerts[0].data.times.length, 3);
+	assert.ok(new Date(alerts[0].last_ts) > new Date(alerts[0].ts));
+	const events = (await db.raw('SELECT data FROM tel_events WHERE type = \'anticheat\'')).rows;
+	assert.equal(events.length, 1);
+	assert.equal(events[0].data.count, 3);
 	assert.equal(alerts[0].kind, 'anticheat');
 	assert.equal(alerts[0].severity, 'critical');
 	assert.equal(alerts[0].notified, true);
@@ -335,7 +342,8 @@ test('alert engine: anticheat console lines, error burst, money jump, server dow
 	await telemetry.alertsTick();
 	const kinds = (await db.raw('SELECT kind, title FROM tel_alerts ORDER BY id')).rows;
 	assert.deepEqual(kinds.map(k => k.kind).sort(), ['anticheat', 'error_burst', 'money_jump']);
-	assert.equal(kinds.find(k => k.kind === 'anticheat').title, 'Anticheat : 2 détections');
+	assert.equal(kinds.find(k => k.kind === 'anticheat').title, 'Anticheat (console)');
+	assert.equal((await db.raw('SELECT count FROM tel_alerts WHERE kind = \'anticheat\'')).rows[0].count, 2);
 	assert.equal(kinds.find(k => k.kind === 'error_burst').title, '4 erreurs console en 5 minutes');
 	assert.ok(kinds.find(k => k.kind === 'money_jump').title.startsWith('Saut d’argent : Jean Dupont +2'));
 	assert.deepEqual(calls.logs.map(l => l.type).sort(), ['anticheat', 'error_burst', 'money_jump']);
@@ -392,18 +400,103 @@ test('announcements: created from the panel, picked up by FiveM, acknowledged', 
 	assert.ok(staff.items.some(i => i.source === 'panel' && i.actor === 'Pedro'));
 });
 
-test('purge: rows older than their retention go, by table', async () => {
+test('purge: logs older than their retention move to compressed archives, other tables are purged', async () => {
 	const { db, telemetry } = await setup();
 	await telemetry.setConfig(admin, { retention: { server_logs: 7 } });
 	await telemetry.ingestBatch({
 		logs: [{ ts: ago(8 * 24 * 60), line: 'old' }, { ts: ago(6 * 24 * 60), line: 'recent' }],
-		events: [{ type: 'event', subtype: 'chat', ts: ago(100 * 24 * 60), data: { message: 'very old' } }, { type: 'event', subtype: 'chat', data: { message: 'new' } }],
+		events: [
+			{ type: 'event', subtype: 'chat', citizenid: CID, ts: ago(200 * 24 * 60), data: { message: 'very old', license: LICENSE } },
+			{ type: 'event', subtype: 'chat', ts: ago(200 * 24 * 60 - 1), data: { message: 'very old too' } },
+			{ type: 'event', subtype: 'chat', data: { message: 'new' } },
+		],
 	});
+	await db.raw('INSERT INTO tel_player_snapshots (ts, citizenid, cash) VALUES (now() - interval \'100 days\', $1, 1)', [CID]);
 	const removed = await telemetry.purgeTick();
-	assert.equal(removed.server_logs, 1);
-	assert.equal(removed.events, 1);
+	assert.deepEqual(removed.archived, { events: 2, server_logs: 1 });
+	assert.equal(removed.player_snapshots, 1);
 	assert.deepEqual((await db.raw('SELECT line FROM tel_server_logs')).rows.map(r => r.line), ['recent']);
 	assert.deepEqual((await db.raw('SELECT data->>\'message\' AS m FROM tel_events')).rows.map(r => r.m), ['new']);
+
+	// Still readable from the panel: months, rows (filtered), the month as a file
+	const list = await telemetry.archiveList(admin);
+	assert.equal(list.totals.rows, 3);
+	const month = list.months.find(m => m.source === 'events');
+	assert.equal(month.rows, 2);
+	assert.equal(month.kinds['event:chat'], 2);
+	assert.ok(month.bytes > 0 && month.rawBytes > 0);
+	const found = await telemetry.archiveSearch(admin, { source: 'events', month: month.month, q: 'too' });
+	assert.deepEqual(found.items.map(r => r.data.message), ['very old too']);
+	assert.equal(found.next, null);
+	const all = await telemetry.archiveSearch(admin, { source: 'events', month: month.month });
+	assert.equal(all.items[0].citizenid, CID);
+	assert.ok(!JSON.stringify(all).includes(LICENSE));
+	let text = '';
+	for await (const chunk of await telemetry.archiveDownload(admin, { source: 'events', month: month.month })) text += chunk;
+	assert.equal(text.trim().split('\n').length, 2);
+	await assert.rejects(telemetry.archiveList(viewer), ForbiddenError);
+	await assert.rejects(telemetry.archiveSearch(admin, { source: 'nope', month: month.month }), ValidationError);
+
+	// Nothing more to move: a second pass archives nothing
+	assert.deepEqual((await telemetry.purgeTick()).archived, { events: 0, server_logs: 0 });
+});
+
+test('archives: a month bigger than a part is cut in parts, a search goes on with its cursor', async () => {
+	const { db, telemetry } = await setup();
+	// The 10th of a month two years ago: the 450 rows stay in one month
+	const day = new Date();
+	day.setUTCFullYear(day.getUTCFullYear() - 2, day.getUTCMonth(), 10);
+	const old = day.getTime();
+	await db.raw(`INSERT INTO tel_events (ts, type, subtype, data) SELECT to_timestamp($1 / 1000.0) + make_interval(secs => i), 'game_log', 'x', jsonb_build_object('n', i)
+		FROM generate_series(1, 450) AS i`, [old]);
+	const moved = await telemetry.archives.archiveOld('events', 180, { partRows: 200 });
+	assert.deepEqual(moved, { parts: 3, rows: 450 });
+	const [month] = (await telemetry.archiveList(admin)).months;
+	assert.deepEqual(month.parts.map(p => p.rows), [200, 200, 50]);
+	const first = await telemetry.archiveSearch(admin, { source: 'events', month: month.month });
+	assert.equal(first.items.length, 200);
+	assert.deepEqual(first.next, { part: 2, offset: 0 });
+	const second = await telemetry.archiveSearch(admin, { source: 'events', month: month.month, cursor: first.next });
+	assert.equal(second.items[0].data.n, 201);
+	const filtered = await telemetry.archiveSearch(admin, { source: 'events', month: month.month, q: '"n":449' });
+	assert.deepEqual(filtered.items.map(r => r.data.n), [449]);
+});
+
+test('alerts: the same alert repeated is one row, said again on Discord at 10 repeats only', async () => {
+	const { db, telemetry, calls } = await setup();
+	const event = { type: 'anticheat', src: 9, citizenid: OTHER_CID, player_name: 'Marc', data: { reason: 'speedhack' } };
+	await telemetry.ingestBatch({ events: Array.from({ length: 12 }, (_, i) => ({ ...event, ts: ago(30 - i) })) });
+	const rows = (await db.raw('SELECT count, title FROM tel_alerts')).rows;
+	assert.deepEqual(rows.map(r => r.count), [12]);
+	assert.deepEqual(calls.logs.map(l => l.message.title), ['Anticheat : Marc — speedhack', 'Anticheat : Marc — speedhack (×10)']);
+	// Another reason, or the same one after the window: a new alert
+	await telemetry.ingestBatch({ events: [{ ...event, data: { reason: 'godmode' }, ts: ago(5) }] });
+	await telemetry.ingestBatch({ events: [{ ...event, ts: Date.now() + 20 * 60_000 }] });
+	assert.equal((await db.raw('SELECT COUNT(*)::int AS n FROM tel_alerts')).rows[0].n, 3);
+	const view = await telemetry.alerts(admin);
+	assert.equal(view.byKind[0].n, 14);
+	assert.ok(view.alerts.some(a => a.count === 12 && a.times.length === 12));
+});
+
+test('rollup: readings older than a week keep one per series and per hour (perf) or day (table sizes)', async () => {
+	const { db, telemetry } = await setup();
+	// 1 a.m. (UTC) ten days ago: the readings stay in one day
+	const base = Math.floor((Date.now() - 10 * 86_400_000) / 86_400_000) * 86_400_000 + 3600_000;
+	// 4 readings an hour for 2 hours, for two threads; and recent readings left alone
+	for (const thread of ['svMain', 'svNetwork']) {
+		for (let i = 0; i < 8; i++) await db.raw('INSERT INTO tel_perf_metrics (ts, metric, thread, value) VALUES (to_timestamp($1 / 1000.0), \'tick_count\', $2, $3)', [base + i * 15 * 60_000, thread, i]);
+	}
+	for (let i = 0; i < 4; i++) await db.raw('INSERT INTO tel_perf_metrics (ts, metric, thread, value) VALUES (now() - make_interval(mins => $1), \'tick_count\', \'svMain\', 0)', [i]);
+	for (let i = 0; i < 3; i++) await db.raw('INSERT INTO tel_db_table_stats (ts, table_name, rows) VALUES (to_timestamp($1 / 1000.0), \'players\', $2)', [base + i * 3600_000, i]);
+	const removed = await telemetry.purgeTick();
+	assert.deepEqual(removed.rolled_up, { perf_metrics: 12, db_table_stats: 2 });
+	const kept = (await db.raw('SELECT thread, value FROM tel_perf_metrics WHERE ts < now() - interval \'7 days\' ORDER BY thread, ts')).rows;
+	// The last of each hour: counters still give their increase
+	assert.deepEqual(kept.map(r => `${r.thread}:${r.value}`), ['svMain:3', 'svMain:7', 'svNetwork:3', 'svNetwork:7']);
+	assert.equal((await db.raw('SELECT COUNT(*)::int AS n FROM tel_perf_metrics WHERE ts > now() - interval \'1 day\'')).rows[0].n, 4);
+	assert.deepEqual((await db.raw('SELECT rows FROM tel_db_table_stats')).rows.map(r => r.rows), [2]);
+	// Done up to a week ago: nothing more to do
+	assert.deepEqual((await telemetry.purgeTick()).rolled_up, { perf_metrics: 0, db_table_stats: 0 });
 });
 
 test('live feed: new lines reach the subscribers, console and chat only with telemetry.logs', async () => {

@@ -10,9 +10,11 @@ const json = v => JSON.stringify(v ?? {});
 // and again: 20 invoices became 100 000 events a day)
 const REPEAT_WINDOW_MS = 24 * 3600_000;
 const REPEAT_MAX = 50_000;
+// The same detection of the anticheat (player, reason) again within this time: counted on the first one
+// (its alert keeps the time of each repeat), nothing new is written
+export const ANTICHEAT_GROUP_MS = 10 * 60_000;
 
-export function createIngest({ q, perf, snapshots, raiseAlert, now }) {
-	const anticheatCooldown = new Map();
+export function createIngest({ q, perf, snapshots, raiseAlert, repeatAlert, now }) {
 	const seenLogs = new Map();
 	// true when this exact game log row came in during the last 24 hours (memory of this process only)
 	function repeatedLog(ev, d) {
@@ -52,17 +54,24 @@ export function createIngest({ q, perf, snapshots, raiseAlert, now }) {
 		}
 	}
 
-	async function anticheat(ev, d, cid, name) {
+	async function anticheat(ev, d, { cid, name, src, ts }) {
 		const reason = String(d.reason || 'détection').slice(0, 120);
-		const key = `${cid || ev.src || '?'}:${reason}`;
-		if (now() - (anticheatCooldown.get(key) || 0) <= 2 * 60_000) return;
-		if (anticheatCooldown.size > 5000) anticheatCooldown.clear();
-		anticheatCooldown.set(key, now());
+		const group = `anticheat:${cid || src || '?'}:${reason}`;
+		const open = await repeatAlert?.(group, { windowMs: ANTICHEAT_GROUP_MS, at: ts });
+		if (open) {
+			// The first event of the group says how many times and until when
+			const eventId = Number(open.data?.eventId);
+			if (eventId) await q('UPDATE tel_events SET data = COALESCE(data, \'{}\'::jsonb) || jsonb_build_object(\'count\', $2::int, \'last\', $3::bigint) WHERE id = $1', [eventId, open.count, ts]);
+			return;
+		}
+		const r = await q('INSERT INTO tel_events (ts, type, subtype, citizenid, player_name, src, data) VALUES (to_timestamp($1/1000.0), \'anticheat\', $2, $3, $4, $5, $6) RETURNING id',
+			[ts, text(ev.subtype, 60), cid, name, src, json(d)]);
+		const eventId = r.rows[0]?.id ? Number(r.rows[0].id) : null;
 		const details = d.details && typeof d.details === 'object'
 			? Object.entries(d.details).map(([k, v]) => `${k} : ${typeof v === 'object' ? JSON.stringify(v) : v}`).join('\n')
 			: '';
 		await raiseAlert('anticheat', 'critical', `Anticheat : ${name || cid || `joueur ${ev.src ?? '?'}`} — ${reason}`,
-			(cid ? `citizenid ${cid}\n` : '') + details, cid, d);
+			(cid ? `citizenid ${cid}\n` : '') + details, cid, { ...d, ...(eventId ? { eventId } : {}) }, { group, windowMs: ANTICHEAT_GROUP_MS, at: ts });
 	}
 
 	async function event(ev) {
@@ -82,6 +91,7 @@ export function createIngest({ q, perf, snapshots, raiseAlert, now }) {
 		const name = text(ev.player_name ?? raw.player_name, 120);
 		const src = int(ev.src);
 		const ts = tsOf(ev.ts);
+		if (ev.type === 'anticheat') return anticheat(ev, d, { cid, name, src, ts });
 		await q('INSERT INTO tel_events (ts, type, subtype, citizenid, player_name, src, data) VALUES (to_timestamp($1/1000.0), $2, $3, $4, $5, $6, $7)',
 			[ts, text(ev.type, 60) || 'unknown', text(ev.subtype, 60), cid, name, src, json(d)]);
 		if (ev.subtype === 'character_loaded' && (license || src !== null)) {
@@ -92,9 +102,6 @@ export function createIngest({ q, perf, snapshots, raiseAlert, now }) {
 			[cid, name, license, src]);
 		}
 		switch (ev.type) {
-		case 'anticheat':
-			await anticheat(ev, d, cid, name);
-			break;
 		case 'economy_snapshot':
 			await q('INSERT INTO tel_economy_snapshots (ts, player_count, chars_total, total_cash, total_bank, total_crypto, society_total, data) VALUES (to_timestamp($1/1000.0), $2, $3, $4, $5, $6, $7, $8)',
 				[ts, int(d.player_count), int(d.chars_total), num(d.total_cash), num(d.total_bank), real(d.total_crypto), num(d.society_total), json(d.extra)]);

@@ -1,4 +1,4 @@
-import { AppError } from '../../core/errors.js';
+import { AppError, NotFoundError } from '../../core/errors.js';
 import { SCREEN_MAX_SECONDS } from '../../core/telemetry/screen.js';
 
 // FiveM telemetry: views of the panel (/api/telemetry/…) and the ingestion of the bl_telemetry resource (/v1/…).
@@ -100,6 +100,35 @@ export function registerTelemetryRoutes(app, { core }) {
 	app.put('/api/telemetry/config', { config: { permission: 'telemetry.manage' }, schema: { body: configBody } }, async request => telemetry.setConfig(request.actor, request.body));
 	// The new token is shown once: panel only
 	app.post('/api/telemetry/config/token', { config: { permission: 'telemetry.manage', apiKey: false } }, async request => telemetry.generateIngestToken(request.actor));
+
+	// Old logs in compressed archives: list of months, rows of a month (by pages), the month as a JSON lines file
+	const archiveQuery = {
+		type: 'object',
+		properties: {
+			source: { type: 'string', enum: ['events', 'server_logs'] },
+			month: { type: 'string', pattern: '^\\d{4}-\\d{2}$' },
+			q: { type: 'string', maxLength: 100 },
+			kind: { type: 'string', maxLength: 130 },
+			part: { type: 'integer', minimum: 1 },
+			offset: { type: 'integer', minimum: 0 },
+		},
+		required: ['source', 'month'],
+		additionalProperties: false,
+	};
+	app.get('/api/telemetry/archives', { config: { permission: 'telemetry.logs' } }, async request => telemetry.archiveList(request.actor));
+	app.get('/api/telemetry/archives/rows', { config: { permission: 'telemetry.logs' }, schema: { querystring: archiveQuery } }, async (request) => {
+		const { source, month, q, kind, part, offset } = request.query;
+		return telemetry.archiveSearch(request.actor, { source, month, q, kind, cursor: part ? { part, offset: offset ?? 0 } : null });
+	});
+	app.get('/api/telemetry/archives/download', { config: { permission: 'telemetry.logs' }, schema: { querystring: archiveQuery } }, async (request, reply) => {
+		const { source, month } = request.query;
+		const stream = await telemetry.archiveDownload(request.actor, { source, month });
+		if (!stream) throw new NotFoundError('Aucune archive pour ce mois.');
+		return reply
+			.header('Content-Type', 'application/x-ndjson; charset=utf-8')
+			.header('Content-Disposition', `attachment; filename="telemetrie-${source === 'events' ? 'evenements' : 'console'}-${month}.ndjson"`)
+			.send(stream);
+	});
 
 	// Live view of a player's game screen: asked here (panel only), then watched on the websocket below
 	app.post('/api/telemetry/screen', {

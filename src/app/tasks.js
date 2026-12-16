@@ -72,6 +72,8 @@ export function startTasks({ core, every }) {
 		every(15_000, () => core.telemetry.scrapeTick(), 'Telemetry scrape failed', 'warn'),
 		every(60_000, () => core.telemetry.alertsTick(), 'Telemetry alerts failed'),
 		every(HOUR, () => core.telemetry.purgeTick(), 'Telemetry purge failed'),
+		// Database size against its quota: sample, growth, alert before it is full
+		every(10 * 60_000, () => core.storage.tick(), 'Storage watch failed', 'warn'),
 	];
 }
 

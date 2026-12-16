@@ -132,6 +132,7 @@ export const navSections: NavSection[] = [
       { title: 'Télémétrie · Économie', short: 'Économie', url: '/telemetry/economy', icon: Wallet, permission: 'telemetry.economy', keywords: 'argent masse monétaire inflation banque boutiques achats crypto sociétés' },
       { title: 'Télémétrie · Flux d’argent', short: 'Flux d’argent', url: '/telemetry/flows', icon: ArrowLeftRight, permission: 'telemetry.economy', keywords: 'entrées sorties argent créé raisons gros mouvements objets armes' },
       { title: 'Télémétrie · Logs', short: 'Logs', url: '/telemetry/logs', icon: Terminal, permission: 'telemetry.logs', keywords: 'console chat commandes erreurs' },
+      { title: 'Télémétrie · Archives', short: 'Archives', url: '/telemetry/archives', icon: Archive, permission: 'telemetry.logs', keywords: 'anciens logs archivés compressés mois télécharger historique' },
       { title: 'Télémétrie · Alertes', short: 'Alertes', url: '/telemetry/alerts', icon: BellRing, permission: 'telemetry.view', keywords: 'anticheat serveur tombé saut d’argent rafale erreurs' },
       { title: 'Télémétrie · Statistiques', short: 'Statistiques', url: '/telemetry/stats', icon: ChartPie, permission: 'telemetry.view', keywords: 'affluence métiers gangs tueurs armes causes pic' },
       { title: 'Télémétrie · Carte des morts', short: 'Carte des morts', url: '/telemetry/deathmap', icon: MapPinned, permission: 'telemetry.view', keywords: 'carte chaleur zones captures' },

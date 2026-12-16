@@ -33,6 +33,8 @@ const TITLES = {
 	'system.stop': 'Arrêt demandé',
 	'system.install': 'Installation d\'une version',
 	'system.version_available': 'Nouvelle version disponible',
+	'system.storage_config': 'Surveillance du stockage réglée',
+	'system.storage_compact': 'Table de la base compactée',
 	'sanctions.ban': 'Bannissement',
 	'sanctions.unban': 'Débannissement',
 	'sanctions.unkick': 'Expulsion retirée de l’historique',

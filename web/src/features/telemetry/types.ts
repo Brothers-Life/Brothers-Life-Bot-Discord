@@ -44,7 +44,12 @@ export type Player = {
   stats: { hours?: N; deaths?: N; purchases?: N }
 }
 
-export type Alert = { id: N; ts: string; kind: string; severity: string; title: string; detail: string | null; citizenid: string | null; notified: boolean }
+export type Alert = {
+  // Repeats of the same alert in a short time: one row, its last time, how many, the time of each (seconds)
+  count?: number
+  last_ts?: string
+  times?: number[] | null
+  id: N; ts: string; kind: string; severity: string; title: string; detail: string | null; citizenid: string | null; notified: boolean }
 export type Alerts = {
   alerts: Alert[]
   byKind: { kind: string; n: number }[]

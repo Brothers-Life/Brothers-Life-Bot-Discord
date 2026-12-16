@@ -12,6 +12,8 @@ import { createScreen } from './screen.js';
 import { createScreenBus } from './screenBus.js';
 import { createAlerts, ALERT_KINDS } from './alerts.js';
 import { scrub } from './privacy.js';
+import { createArchives, ARCHIVE_SOURCES } from './archive.js';
+import { createRollups } from './rollup.js';
 
 // FiveM telemetry, port of the bl-panel-api service: the bl_telemetry resource of the game server sends its
 // data in batches (POST /v1/batch, ingest token), the bot scrapes /perf/ and /dynamic.json of the server,
@@ -27,15 +29,16 @@ definePermission('telemetry.manage', { label: 'Télémétrie FiveM : réglages, 
 
 export const SETTINGS_KEY = 'telemetry.config';
 export const STREAM_INTERVAL_MS = 3000;
-// Tables purged by age and their default retention (days), as RETENTION_* of bl-panel-api
+// Tables purged by age and their default retention (days), as RETENTION_* of bl-panel-api.
+// events and server_logs are not deleted but moved into compressed archives (archive.js) once that old.
 export const RETENTION_DEFAULTS = {
-	events: 90, server_logs: 14, perf_metrics: 30, player_snapshots: 90, economy_snapshots: 365, vehicles_owned: 365,
+	events: 180, server_logs: 14, perf_metrics: 30, player_snapshots: 90, economy_snapshots: 365, vehicles_owned: 365,
 	alerts: 365, db_table_stats: 30, commands: 365, perf_windows: 90, perf_buckets: 90, profiler_runs: 90,
 	business_history: 180, business_totals: 365, money_flows: 365, health: 90,
 };
-// Longest retention allowed: the database disk is a fixed 5 GB volume (webgune) and the game logs filled it.
-// A longer stored value (old panel, earlier default) is brought back to it.
-export const RETENTION_MAX = { events: 90, server_logs: 30, player_snapshots: 90, perf_metrics: 30, db_table_stats: 30 };
+// Longest retention allowed in the tables: the game logs filled the database disk (2026-12-16). Older logs
+// stay readable in the archives. A longer stored value (old panel, earlier default) is brought back to it.
+export const RETENTION_MAX = { events: 365, server_logs: 30, player_snapshots: 90, perf_metrics: 30, db_table_stats: 30 };
 const capRetention = (table, days) => Math.min(days, RETENTION_MAX[table] ?? days);
 const ALERT_DEFAULTS = { errors5min: 25, moneyJump: 1_000_000, anticheatChannel: 'anticheat' };
 const DEFAULT_TIMEZONE = 'Europe/Paris';
@@ -274,10 +277,12 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 	const alerts = createAlerts({ q, getConfig, logs, notify, now, logger });
 	const perf = createPerf({ q });
 	const snapshots = createSnapshots({ q, now });
-	const ingest = createIngest({ q, perf, snapshots, raiseAlert: alerts.raiseAlert, now });
+	const ingest = createIngest({ q, perf, snapshots, raiseAlert: alerts.raiseAlert, repeatAlert: alerts.repeat, now });
 	const views = createViews({ q, getConfig, timezone, now });
 	const commands = createCommands({ q, raw });
 	const screen = createScreen({ q, raw, bus: screenBus });
+	const archives = createArchives({ raw, transaction: fn => db.transaction(fn), now });
+	const rollups = createRollups({ raw, settings, now, metrics: PERF_METRICS });
 
 	// A read view: permission checked, identifiers scrubbed from the answer
 	// Everything received from the game, by kind, with the last time; "expected" kinds never seen have last = null
@@ -395,6 +400,8 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		const removed = {};
 		let budget = PURGE_MAX_BATCHES;
 		for (const table of Object.keys(RETENTION_DEFAULTS)) {
+			// Archived instead (archiveOld)
+			if (ARCHIVE_SOURCES[table]) continue;
 			const days = capRetention(table, Math.max(1, parseInt(retention[table], 10) || RETENTION_DEFAULTS[table]));
 			removed[table] = 0;
 			// The perf rows have no index on the date alone (too big to build): their purge goes through (metric, ts)
@@ -526,6 +533,21 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		trace: view('telemetry.economy', p => views.trace(p)),
 		logs: view('telemetry.logs', p => views.logs(p)),
 		alerts: view('telemetry.view', () => views.alerts()),
+		// Old logs moved out of the tables (archive.js): months, rows of a month, the month as a file
+		async archiveList(actor) {
+			need(actor, 'telemetry.logs');
+			return { months: await archives.list(), totals: await archives.totals() };
+		},
+		async archiveSearch(actor, { source, month, q: text = '', kind = '', cursor: from = null } = {}) {
+			need(actor, 'telemetry.logs');
+			if (!ARCHIVE_SOURCES[source]) throw new ValidationError('Archive inconnue.');
+			return archives.search({ source, month, q: text, kind, cursor: from });
+		},
+		async archiveDownload(actor, { source, month } = {}) {
+			need(actor, 'telemetry.logs');
+			if (!ARCHIVE_SOURCES[source]) throw new ValidationError('Archive inconnue.');
+			return archives.download({ source, month });
+		},
 		// bl_telemetry 1.6 readings; the safes of the companies are money: only with the economy permission
 		businesses: view('telemetry.view', async (p, actor) => {
 			const out = await snapshots.views.businesses();
@@ -693,11 +715,21 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		alertsTick: () => alerts.check(),
 		// Every hour (a daily run never came: every deploy restarts the count)
 		purgeTick: async () => {
+			const { retention } = await getConfig();
+			const archived = {};
+			for (const source of Object.keys(ARCHIVE_SOURCES)) {
+				const days = capRetention(source, Math.max(1, parseInt(retention[source], 10) || RETENTION_DEFAULTS[source]));
+				archived[source] = (await archives.archiveOld(source, days)).rows;
+			}
 			const purged = await purgeOld();
+			purged.archived = archived;
+			purged.rolled_up = { perf_metrics: await rollups.rollup('perf_metrics'), db_table_stats: await rollups.rollup('db_table_stats') };
 			purged.repeated_logs = await dedupeLoopedLogs();
 			await screen.purge();
 			return purged;
 		},
+		archives,
+		rollups,
 		dedupeLoopedLogs,
 		// For tests and the status of the page
 		health: () => ({ lastScrapeOk }),

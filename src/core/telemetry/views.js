@@ -265,8 +265,10 @@ export function createViews({ q, getConfig, timezone, now }) {
 	async function alerts() {
 		const cfg = await getConfig();
 		const [recent, byKind] = await Promise.all([
-			q('SELECT id, ts, kind, severity, title, detail, citizenid, notified FROM tel_alerts ORDER BY ts DESC LIMIT 200'),
-			q('SELECT kind, COUNT(*)::int AS n FROM tel_alerts WHERE ts > now() - interval \'24 hours\' GROUP BY 1 ORDER BY 2 DESC'),
+			// A repeated alert is one row (count, last time): the ones still going come first
+			q(`SELECT id, ts, COALESCE(last_ts, ts) AS last_ts, count, kind, severity, title, detail, citizenid, notified,
+				CASE WHEN count > 1 THEN data->'times' END AS times FROM tel_alerts ORDER BY COALESCE(last_ts, ts) DESC, id DESC LIMIT 200`),
+			q('SELECT kind, SUM(count)::int AS n FROM tel_alerts WHERE COALESCE(last_ts, ts) > now() - interval \'24 hours\' GROUP BY 1 ORDER BY 2 DESC'),
 		]);
 		return {
 			alerts: recent.rows, byKind: byKind.rows,
@@ -330,7 +332,7 @@ export function createViews({ q, getConfig, timezone, now }) {
 				UNION ALL SELECT ts, 'bank_flow', data FROM tel_events WHERE subtype = 'bank_flow' AND (data->>'from_cid' = $1 OR data->>'to_cid' = $1)
 				UNION ALL SELECT ts, COALESCE(subtype, type), data FROM tel_events
 					WHERE citizenid = $1 AND type NOT IN ${NOISE} AND COALESCE(subtype, '') <> 'bank_flow'
-				UNION ALL SELECT ts, 'alert', jsonb_build_object('title', title, 'kind', kind, 'severity', severity) FROM tel_alerts WHERE citizenid = $1
+				UNION ALL SELECT ts, 'alert', jsonb_build_object('title', title, 'kind', kind, 'severity', severity, 'count', count) FROM tel_alerts WHERE citizenid = $1
 			) t WHERE ts IS NOT NULL AND ts < $2 ORDER BY ts DESC LIMIT $3`, [cid, before, limit]);
 		return { cid, items: r.rows };
 	}

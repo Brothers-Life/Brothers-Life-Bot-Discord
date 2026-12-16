@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { bytes, fmt, rel } from '@/features/telemetry/format'
 import { QueryError } from '@/features/telemetry/ui'
+import { StorageSection } from '@/features/status/storage'
 
 export const Route = createFileRoute('/_authenticated/status')({
   component: StatusPage,
@@ -24,7 +25,7 @@ const STATES: Record<State, { label: string; tone: 'success' | 'warning' | 'dang
   down: { label: 'En panne', tone: 'danger', dot: 'bg-destructive', border: 'border-destructive/60' },
   off: { label: 'Non configuré', tone: 'neutral', dot: 'bg-muted-foreground/50', border: 'border-border' },
 }
-const ICONS: Record<string, LucideIcon> = { api: Server, bot: Bot, database: Database, cache: Zap, telemetry: Gamepad2, mirror: HardDrive, tebex: ShoppingCart, media: Image, game: Swords, bridge: Megaphone, music: Music, streams: Radio, tasks: ListChecks }
+const ICONS: Record<string, LucideIcon> = { api: Server, bot: Bot, database: Database, storage: HardDrive, cache: Zap, telemetry: Gamepad2, mirror: HardDrive, tebex: ShoppingCart, media: Image, game: Swords, bridge: Megaphone, music: Music, streams: Radio, tasks: ListChecks }
 
 // "3 j 4 h", "2 h 10 min", "45 s"
 function span(ms: number) {
@@ -118,7 +119,7 @@ function StatusPage() {
   return (
     <Page
       title='État des services'
-      description='Ce qui fait tourner le réseau, vérifié toutes les 15 secondes : le panel, le bot et ses tâches, la base, le cache, les serveurs de jeu, la musique, les streams et le service d’images.'
+      description='Ce qui fait tourner le réseau, vérifié toutes les 15 secondes : le panel, le bot et ses tâches, la base et sa place restante, le cache, les serveurs de jeu, la musique, les streams et le service d’images.'
       actions={
         <Button variant='outline' size='sm' onClick={() => q.refetch()} disabled={q.isFetching}>
           <RefreshCw className={cn('size-4', q.isFetching && 'animate-spin')} aria-hidden /> Vérifier maintenant
@@ -145,6 +146,7 @@ function StatusPage() {
           <div className='grid grid-cols-[minmax(0,1fr)] gap-3 md:grid-cols-2 xl:grid-cols-3'>
             {d.services.map((s) => <Card key={s.key} s={s} now={d.at} />)}
           </div>
+          <StorageSection />
           <p className='text-xs text-muted-foreground'>
             Vérifié {rel(d.at)}. « Non configuré » n’est pas une panne : le service n’est simplement pas utilisé.
           </p>

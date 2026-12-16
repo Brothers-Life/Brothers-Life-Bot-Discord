@@ -73,6 +73,7 @@ import { Route as AuthenticatedTelemetryIndexRouteImport } from './routes/_authe
 import { Route as AuthenticatedTelemetryActivitiesRouteImport } from './routes/_authenticated/telemetry/activities'
 import { Route as AuthenticatedTelemetryAlertsRouteImport } from './routes/_authenticated/telemetry/alerts'
 import { Route as AuthenticatedTelemetryAnnounceRouteImport } from './routes/_authenticated/telemetry/announce'
+import { Route as AuthenticatedTelemetryArchivesRouteImport } from './routes/_authenticated/telemetry/archives'
 import { Route as AuthenticatedTelemetryBusinessesRouteImport } from './routes/_authenticated/telemetry/businesses'
 import { Route as AuthenticatedTelemetryDbRouteImport } from './routes/_authenticated/telemetry/db'
 import { Route as AuthenticatedTelemetryDeathmapRouteImport } from './routes/_authenticated/telemetry/deathmap'
@@ -428,6 +429,12 @@ const AuthenticatedTelemetryAnnounceRoute =
     path: '/telemetry/announce',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedTelemetryArchivesRoute =
+  AuthenticatedTelemetryArchivesRouteImport.update({
+    id: '/telemetry/archives',
+    path: '/telemetry/archives',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedTelemetryBusinessesRoute =
   AuthenticatedTelemetryBusinessesRouteImport.update({
     id: '/telemetry/businesses',
@@ -604,6 +611,7 @@ export interface FileRoutesByFullPath {
   '/telemetry/activities': typeof AuthenticatedTelemetryActivitiesRoute
   '/telemetry/alerts': typeof AuthenticatedTelemetryAlertsRoute
   '/telemetry/announce': typeof AuthenticatedTelemetryAnnounceRoute
+  '/telemetry/archives': typeof AuthenticatedTelemetryArchivesRoute
   '/telemetry/businesses': typeof AuthenticatedTelemetryBusinessesRoute
   '/telemetry/db': typeof AuthenticatedTelemetryDbRoute
   '/telemetry/deathmap': typeof AuthenticatedTelemetryDeathmapRoute
@@ -688,6 +696,7 @@ export interface FileRoutesByTo {
   '/telemetry/activities': typeof AuthenticatedTelemetryActivitiesRoute
   '/telemetry/alerts': typeof AuthenticatedTelemetryAlertsRoute
   '/telemetry/announce': typeof AuthenticatedTelemetryAnnounceRoute
+  '/telemetry/archives': typeof AuthenticatedTelemetryArchivesRoute
   '/telemetry/businesses': typeof AuthenticatedTelemetryBusinessesRoute
   '/telemetry/db': typeof AuthenticatedTelemetryDbRoute
   '/telemetry/deathmap': typeof AuthenticatedTelemetryDeathmapRoute
@@ -774,6 +783,7 @@ export interface FileRoutesById {
   '/_authenticated/telemetry/activities': typeof AuthenticatedTelemetryActivitiesRoute
   '/_authenticated/telemetry/alerts': typeof AuthenticatedTelemetryAlertsRoute
   '/_authenticated/telemetry/announce': typeof AuthenticatedTelemetryAnnounceRoute
+  '/_authenticated/telemetry/archives': typeof AuthenticatedTelemetryArchivesRoute
   '/_authenticated/telemetry/businesses': typeof AuthenticatedTelemetryBusinessesRoute
   '/_authenticated/telemetry/db': typeof AuthenticatedTelemetryDbRoute
   '/_authenticated/telemetry/deathmap': typeof AuthenticatedTelemetryDeathmapRoute
@@ -860,6 +870,7 @@ export interface FileRouteTypes {
     | '/telemetry/activities'
     | '/telemetry/alerts'
     | '/telemetry/announce'
+    | '/telemetry/archives'
     | '/telemetry/businesses'
     | '/telemetry/db'
     | '/telemetry/deathmap'
@@ -944,6 +955,7 @@ export interface FileRouteTypes {
     | '/telemetry/activities'
     | '/telemetry/alerts'
     | '/telemetry/announce'
+    | '/telemetry/archives'
     | '/telemetry/businesses'
     | '/telemetry/db'
     | '/telemetry/deathmap'
@@ -1029,6 +1041,7 @@ export interface FileRouteTypes {
     | '/_authenticated/telemetry/activities'
     | '/_authenticated/telemetry/alerts'
     | '/_authenticated/telemetry/announce'
+    | '/_authenticated/telemetry/archives'
     | '/_authenticated/telemetry/businesses'
     | '/_authenticated/telemetry/db'
     | '/_authenticated/telemetry/deathmap'
@@ -1508,6 +1521,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedTelemetryAnnounceRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/telemetry/archives': {
+      id: '/_authenticated/telemetry/archives'
+      path: '/telemetry/archives'
+      fullPath: '/telemetry/archives'
+      preLoaderRoute: typeof AuthenticatedTelemetryArchivesRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/telemetry/businesses': {
       id: '/_authenticated/telemetry/businesses'
       path: '/telemetry/businesses'
@@ -1704,6 +1724,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedTelemetryActivitiesRoute: typeof AuthenticatedTelemetryActivitiesRoute
   AuthenticatedTelemetryAlertsRoute: typeof AuthenticatedTelemetryAlertsRoute
   AuthenticatedTelemetryAnnounceRoute: typeof AuthenticatedTelemetryAnnounceRoute
+  AuthenticatedTelemetryArchivesRoute: typeof AuthenticatedTelemetryArchivesRoute
   AuthenticatedTelemetryBusinessesRoute: typeof AuthenticatedTelemetryBusinessesRoute
   AuthenticatedTelemetryDbRoute: typeof AuthenticatedTelemetryDbRoute
   AuthenticatedTelemetryDeathmapRoute: typeof AuthenticatedTelemetryDeathmapRoute
@@ -1787,6 +1808,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedTelemetryActivitiesRoute: AuthenticatedTelemetryActivitiesRoute,
   AuthenticatedTelemetryAlertsRoute: AuthenticatedTelemetryAlertsRoute,
   AuthenticatedTelemetryAnnounceRoute: AuthenticatedTelemetryAnnounceRoute,
+  AuthenticatedTelemetryArchivesRoute: AuthenticatedTelemetryArchivesRoute,
   AuthenticatedTelemetryBusinessesRoute: AuthenticatedTelemetryBusinessesRoute,
   AuthenticatedTelemetryDbRoute: AuthenticatedTelemetryDbRoute,
   AuthenticatedTelemetryDeathmapRoute: AuthenticatedTelemetryDeathmapRoute,

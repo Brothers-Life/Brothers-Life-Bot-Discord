@@ -128,6 +128,21 @@ export function createCache({ url = '', logger = console, now = Date.now, connec
 			return refresh(key, ttl + stale, build);
 		},
 
+		// For the storage watch of the status page: memory used by Redis and its limit (0 = none), or null
+		async memory() {
+			const client = await live();
+			if (!client?.info) return null;
+			try {
+				const text = String(await within(client.info('memory'), COMMAND_TIMEOUT));
+				const field = name => Number((new RegExp(`^${name}:(\\d+)`, 'm').exec(text) ?? [])[1] ?? NaN);
+				const used = field('used_memory');
+				return Number.isFinite(used) ? { used, max: field('maxmemory') || 0 } : null;
+			}
+			catch {
+				return null;
+			}
+		},
+
 		// For the status page: is Redis configured, does it answer, how fast
 		async status() {
 			if (!url) return { configured: false, ready: false, latency: null, target: null, error: null };

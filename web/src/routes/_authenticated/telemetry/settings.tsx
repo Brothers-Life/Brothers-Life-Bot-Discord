@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { createFileRoute } from '@tanstack/react-router'
+import { createFileRoute, Link } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Copy, KeyRound, RefreshCw, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -18,16 +18,16 @@ export const Route = createFileRoute('/_authenticated/telemetry/settings')({
   component: TelemetrySettings,
 })
 
-// Tables purged by age (keys of RETENTION_DEFAULTS on the server)
-const RETENTION: [string, string][] = [
-  ['events', 'Événements du jeu'],
-  ['server_logs', 'Console du serveur'],
-  ['perf_metrics', 'Mesures du serveur (tick, joueurs en ligne)'],
-  ['player_snapshots', 'Relevés des joueurs (argent, métier)'],
+// Tables purged by age (keys of RETENTION_DEFAULTS on the server), with the longest value the server keeps
+const RETENTION: [string, string, number?][] = [
+  ['events', 'Événements du jeu (archivés ensuite)', 365],
+  ['server_logs', 'Console du serveur (archivée ensuite)', 30],
+  ['perf_metrics', 'Mesures du serveur (1 par heure après 7 jours)', 30],
+  ['player_snapshots', 'Relevés des joueurs (argent, métier)', 90],
   ['economy_snapshots', 'Relevés de l’économie'],
   ['vehicles_owned', 'Véhicules'],
   ['alerts', 'Alertes'],
-  ['db_table_stats', 'Taille des tables'],
+  ['db_table_stats', 'Taille des tables (1 par jour après 7 jours)', 30],
   ['commands', 'Annonces en jeu'],
   ['perf_windows', 'FPS des joueurs'],
   ['perf_buckets', 'FPS par zone, intérieur et joueur'],
@@ -170,14 +170,14 @@ function SettingsForm({ config, onToken }: { config: TelemetryConfig; onToken: (
         </div>
       </Section>
 
-      <Section title='Conservation' description='Nombre de jours gardés pour chaque type de données (1 à 3650). Le ménage se fait une fois par jour.'>
+      <Section title='Conservation' description={<>Nombre de jours gardés dans la base pour chaque type de données. Le ménage passe toutes les heures. Les événements et la console plus anciens ne sont pas effacés : ils partent dans les <Link to='/telemetry/archives' className='text-primary hover:underline'>archives compressées</Link>, toujours consultables.</>}>
         <div className='grid grid-cols-[minmax(0,1fr)] gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3'>
-          {RETENTION.map(([key, label]) => (
+          {RETENTION.map(([key, label, max = 3650]) => (
             <div key={key} className='grid gap-1.5'>
               <Label htmlFor={`ret-${key}`}>{label}</Label>
               <div className='flex items-center gap-2'>
-                <Input id={`ret-${key}`} type='number' min={1} max={3650} value={draft.retention[key]} onChange={(e) => set({ retention: { ...draft.retention, [key]: e.target.value } })} className='w-28' />
-                <span className='text-sm text-muted-foreground'>jours</span>
+                <Input id={`ret-${key}`} type='number' min={1} max={max} value={draft.retention[key]} onChange={(e) => set({ retention: { ...draft.retention, [key]: e.target.value } })} className='w-28' />
+                <span className='text-sm text-muted-foreground'>jours{max < 3650 ? ` (${max} max)` : ''}</span>
               </div>
             </div>
           ))}

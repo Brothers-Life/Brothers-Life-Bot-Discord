@@ -55,6 +55,8 @@ export function parseConfig(vars, { role: processRole = 'all' } = {}) {
 		DB_NAME: str('DB_NAME'),
 		// Optional shared cache (redis://:password@host:6379); without it the cache stays in each process's memory
 		REDIS_URL: str('REDIS_URL'),
+		// Size the host gives the database (Mo), for the storage watch of the status page; can also be set there
+		DATABASE_QUOTA_MB: str('DATABASE_QUOTA_MB'),
 		// Split deployment (bot, API and front in separate processes, see docs/architecture.md)
 		// Shared secret of the internal link between the API and the bot (32 characters or more)
 		INTERNAL_TOKEN: str('INTERNAL_TOKEN'),

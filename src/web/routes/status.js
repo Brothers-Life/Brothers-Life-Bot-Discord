@@ -46,7 +46,8 @@ const TASK_NAMES = {
 	'Permission check failed': 'Contrôle des permissions',
 	'Telemetry scrape failed': 'Relevé du serveur de jeu',
 	'Telemetry alerts failed': 'Alertes du jeu',
-	'Telemetry purge failed': 'Ménage de la télémétrie',
+	'Telemetry purge failed': 'Ménage et archives de la télémétrie',
+	'Storage watch failed': 'Surveillance du stockage',
 };
 const PLATFORMS = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok', rss: 'Flux RSS' };
 
@@ -159,6 +160,17 @@ export function registerStatusRoutes(app, { core, runtime, fetchImpl = fetch, lo
 			if (down === items.length) return { state: 'down', detail: items.length === 1 ? 'Le serveur FiveM ne répond pas.' : 'Aucun serveur FiveM ne répond.', metrics, items };
 			if (items.some(i => i.state !== 'ok')) return { state: 'warn', detail: down ? `${down} serveur(s) FiveM ne répondent pas.` : 'Un serveur FiveM est en maintenance ou pas encore vérifié.', metrics, items };
 			return { state: 'ok', detail: items.length === 1 ? 'Le serveur FiveM répond.' : 'Tous les serveurs FiveM répondent.', metrics, items };
+		},
+
+		// Room left in the database (quota of the host), growth, day it would be full
+		async storage() {
+			const r = await core.storage.report();
+			const used = r.quota ? `${sizeText(r.bytes)} sur ${sizeText(r.quota)} (${r.pct.toLocaleString('fr-FR')} %)` : `${sizeText(r.bytes)} (quota non indiqué)`;
+			const trend = r.growthPerDay === null ? '' : r.growthPerDay > 0 ? `, +${sizeText(r.growthPerDay)} par jour` : ', stable';
+			const full = r.daysLeft === null ? '' : `, plein dans ${Math.round(r.daysLeft)} jour(s) à ce rythme`;
+			const state = { ok: 'ok', warn: 'warn', danger: 'down' }[r.level];
+			const detail = r.level === 'danger' ? `Base presque pleine : ${used}${full}. Archive, purge ou augmente le quota.` : `${used}${trend}${full}.`;
+			return { state, detail, metrics: { size: r.bytes } };
 		},
 
 		// Announcements of the game received through the txAdmin bridge (POST /api/fivem/events)
@@ -310,11 +322,11 @@ export function registerStatusRoutes(app, { core, runtime, fetchImpl = fetch, lo
 	};
 
 	const LABELS = {
-		api: 'Panel et API', bot: 'Bot Discord', database: 'Base de données', cache: 'Cache Redis', telemetry: 'Serveur de jeu (télémétrie)', mirror: 'Copie de la base du jeu', tebex: 'Boutique Tebex', media: 'API des images',
+		api: 'Panel et API', bot: 'Bot Discord', database: 'Base de données', storage: 'Stockage de la base', cache: 'Cache Redis', telemetry: 'Serveur de jeu (télémétrie)', mirror: 'Copie de la base du jeu', tebex: 'Boutique Tebex', media: 'API des images',
 		game: 'Serveurs FiveM', bridge: 'Annonces du jeu (txAdmin)', music: 'Musique', streams: 'Streams et flux', tasks: 'Tâches périodiques',
 	};
 	// The order of the cards on the page
-	const ORDER = ['api', 'bot', 'database', 'cache', 'telemetry', 'mirror', 'tebex', 'media', 'game', 'bridge', 'music', 'streams', 'tasks'];
+	const ORDER = ['api', 'bot', 'database', 'storage', 'cache', 'telemetry', 'mirror', 'tebex', 'media', 'game', 'bridge', 'music', 'streams', 'tasks'];
 
 	app.get('/api/status', { config: { permission: 'status.view' } }, async () => {
 		const services = await Promise.all(ORDER.map(key => [key, checks[key]]).map(async ([key, check]) => {
@@ -328,4 +340,19 @@ export function registerStatusRoutes(app, { core, runtime, fetchImpl = fetch, lo
 		const worst = ['down', 'warn', 'ok'].find(state => services.some(s => s.state === state)) ?? 'ok';
 		return { at: Date.now(), state: worst, services };
 	});
+
+	// Storage watch in detail: quota, history, biggest tables and their free room, archives, Redis, compaction
+	app.get('/api/status/storage', { config: { permission: 'status.view' } }, async () => core.storage.report());
+	app.put('/api/status/storage', {
+		config: { permission: 'status.manage' },
+		schema: { body: { type: 'object', additionalProperties: false, properties: {
+			quotaMb: { anyOf: [{ type: 'null' }, { type: 'integer', minimum: 100, maximum: 10_000_000 }] },
+			warnPct: { type: 'integer', minimum: 10, maximum: 99 },
+			dangerPct: { type: 'integer', minimum: 10, maximum: 99 },
+		} } },
+	}, async request => core.storage.setConfig(request.actor, request.body));
+	app.post('/api/status/storage/compact', {
+		config: { permission: 'status.manage', apiKey: false },
+		schema: { body: { type: 'object', additionalProperties: false, required: ['table'], properties: { table: { type: 'string', maxLength: 63 } } } },
+	}, async request => core.storage.compact(request.actor, request.body.table));
 }

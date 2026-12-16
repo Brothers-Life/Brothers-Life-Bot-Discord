@@ -67,6 +67,7 @@ import { createTelemetry } from './telemetry/index.js';
 import { attachNotificationSources } from './notificationSources.js';
 import { createPublicPage } from './publicPage.js';
 import { createInvites } from './invites.js';
+import { createStorage } from './storage.js';
 import { definePermission } from './permissions.js';
 
 definePermission('members.view', { label: 'Rechercher des membres sur le réseau', category: 'Membres' });
@@ -248,6 +249,12 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 	// Public page (no login); the maintenance block shows only when a fivemEvents service exists
 	core.publicPage = createPublicPage({ settings, audit, network, ranks, executor, fivem: core.fivem, rpEvents, recruitment, logger, maintenance: () => core.fivemEvents?.publicState?.() ?? null });
 	logs.registerCategory('publicpage', 'Page publique (réglages)', auditTypes().publicpage);
+	// Watch of the database storage (status page): quota, growth, alerts before it is full, compaction
+	core.notifications.registerType('storage_alert', { label: 'Base de données presque pleine', permission: 'status.view' });
+	core.storage = createStorage({
+		db, settings, cache, config, audit, logs, logger, archives: core.telemetry.archives,
+		notify: n => core.notifications.push(n).catch(error => logger.warn('Notification failed:', error?.message)),
+	});
 
 	// What the services load from the database before working (open tickets, raids in progress…).
 	// `worker`: the process running the Discord bot also repairs what a restart cut (announcements being sent…).

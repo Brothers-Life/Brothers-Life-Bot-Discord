@@ -8,7 +8,7 @@ import { useMe } from '@/hooks/use-me'
 import { EmptyState, Page, Pill, Section, StatCards } from '@/components/app/ui'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { clean, dt, money, moneyCompact, n0 } from '@/features/telemetry/format'
+import { clean, clock, dt, fmt, money, moneyCompact, n0, rel } from '@/features/telemetry/format'
 import { TraceDialog, type TraceTarget } from '@/features/telemetry/trace-dialog'
 import type { Alerts, Anomalies } from '@/features/telemetry/types'
 import { PlayerLink, QueryError, Segmented, TableSection, When } from '@/features/telemetry/ui'
@@ -64,6 +64,18 @@ function AnomaliesSection() {
   )
 }
 
+// "×12, jusqu'à 14:32": the times of each repeat in the tooltip
+function Repeats({ alert }: { alert: Alerts['alerts'][number] }) {
+  const times = (alert.times ?? []).map((t) => clock(t * 1000))
+  const title = times.length ? `Détecté à : ${times.join(', ')}${(alert.count ?? 0) > times.length ? '…' : ''}` : undefined
+  return (
+    <span title={title} className='inline-flex items-center gap-1'>
+      <Pill tone='warning'>×{fmt(alert.count)}</Pill>
+      <span className='text-muted-foreground'>dernière {rel(alert.last_ts)}</span>
+    </span>
+  )
+}
+
 function TelemetryAlerts() {
   const { can } = useMe()
   const q = useQuery({ queryKey: ['telemetry', 'alerts'], queryFn: () => api<Alerts>('/telemetry/alerts'), refetchInterval: 60_000 })
@@ -73,7 +85,7 @@ function TelemetryAlerts() {
   return (
     <Page
       title='Télémétrie · Alertes'
-      description='Serveur injoignable, rafales d’erreurs de la console, détections de l’anticheat et sauts d’argent. Chaque alerte part aussi en notification du panel et dans la catégorie de logs « FiveM — alertes ».'
+      description='Serveur injoignable, rafales d’erreurs de la console, détections de l’anticheat et sauts d’argent. Chaque alerte part aussi en notification du panel et dans la catégorie de logs « FiveM — alertes ». La même alerte répétée peu de temps après est comptée sur la première (×N, heures au survol) au lieu d’être réécrite.'
       actions={can('logs.manage') && <Button asChild variant='outline'><Link to='/logs'><Bell /> Salon Discord des alertes</Link></Button>}
     >
       {q.error ? <QueryError error={q.error} /> : !d ? <Skeleton className='h-96 w-full' /> : (
@@ -106,6 +118,7 @@ function TelemetryAlerts() {
                         {a.detail && <p className='text-sm break-words whitespace-pre-line text-muted-foreground'>{clean(a.detail)}</p>}
                         <div className='flex flex-wrap items-center gap-2 text-xs'>
                           <When at={a.ts} />
+                          {(a.count ?? 1) > 1 && <Repeats alert={a} />}
                           <Pill>{k.label}</Pill>
                           {a.notified && <Pill tone='info'>envoyé sur Discord</Pill>}
                           {a.citizenid && <Link to='/telemetry/players/$cid' params={{ cid: a.citizenid }} className='text-primary hover:underline'>fiche joueur</Link>}
