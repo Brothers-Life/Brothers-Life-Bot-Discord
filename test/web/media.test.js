@@ -112,7 +112,8 @@ test('media image endpoint explains upstream authentication failures without exp
 function statusSetup({ media = true, status = 200 } = {}) {
 	const calls = [];
 	const routes = new Map();
-	const app = { get: (path, options, handler) => routes.set(path, { options, handler }) };
+	const add = (path, options, handler) => routes.set(path, { options, handler });
+	const app = { get: add, put: add, post: add };
 	const fetchImpl = async (input, options) => {
 		calls.push({ url: new URL(input), options });
 		return Response.json({ status: 'ok', data: { items: [] } }, { status });
