@@ -139,7 +139,7 @@ test('config: validated, partial updates, audit', async () => {
 	const again = await telemetry.setConfig(admin, { alerts: { errors5min: 10 } });
 	assert.equal(again.alerts.moneyJump, 500000, 'other settings kept');
 	assert.equal(again.hasIngestToken, true);
-	assert.ok(calls.audit.filter(a => a.action === 'telemetry.config').length === 2);
+	assert.equal(calls.audit.filter(a => a.action === 'telemetry.config').length, 4);
 	assert.ok(calls.categories.some(c => c.key === 'telemetry' && c.types.anticheat));
 	assert.ok(calls.types.some(t => t.key === 'telemetry_alert' && t.permission === 'telemetry.view'));
 });
