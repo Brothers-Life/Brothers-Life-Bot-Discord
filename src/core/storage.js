@@ -21,6 +21,11 @@ const KEEP_SAMPLES_DAYS = 400;
 // A compaction older than this is considered dead with its process
 const COMPACTION_STALE_MS = 3 * HOUR_MS;
 const NAME = /^[a-z_][a-z0-9_]{0,62}$/;
+// Night compaction (Paris time): tables holding at least this much free room, and this share of their size,
+// are compacted by themselves, one a night, each at most once a week
+const AUTO_KEY = 'storage.autoCompact';
+export const AUTO_COMPACT = { hours: [3, 4, 5], minBytes: 200 * 1048576, share: 0.3, everyMs: 7 * DAY_MS };
+const parisHour = at => Number(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', hour: 'numeric', hourCycle: 'h23' }).format(at));
 
 // Bytes per day by least squares over [{ t, bytes }], or null with too few points (6 h at least)
 export function growthPerDay(samples) {
@@ -46,7 +51,7 @@ export function storageLevel({ pct, daysLeft }, { warnPct, dangerPct }) {
 	return 'ok';
 }
 
-export function createStorage({ db, settings, cache, config = {}, audit, logs, notify = () => null, archives = null, logger = console, now = Date.now }) {
+export function createStorage({ db, settings, cache, config = {}, audit, logs, notify = () => null, archives = null, logger = console, now = Date.now, autoCompact = AUTO_COMPACT }) {
 	const raw = (text, values) => db.raw(text, values);
 
 	async function getConfig() {
@@ -115,6 +120,7 @@ export function createStorage({ db, settings, cache, config = {}, audit, logs, n
 	// Every 10 minutes (bot): a sample an hour, and an alert when the level goes up (again every day at danger)
 	async function tick() {
 		await sample();
+		await autoCompactTick().catch(error => logger.warn?.('Night compaction failed:', error?.message));
 		const r = await report();
 		const last = await settings.get(ALERT_KEY, { level: 'ok', at: 0 });
 		const rank = { ok: 0, warn: 1, danger: 2 };
@@ -173,6 +179,13 @@ export function createStorage({ db, settings, cache, config = {}, audit, logs, n
 	// Started in the background; its progress is in compactionState().
 	async function compact(actor, table) {
 		if (!actor?.can?.('status.manage')) throw new ForbiddenError('Permission manquante : status.manage');
+		const { state } = await startCompaction(table, actor.id);
+		await audit?.record({ actorId: actor.id, source: actor.source ?? 'panel', action: 'system.storage_compact', details: { table, before: state.before } });
+		return state;
+	}
+
+	// Checks, claims and starts the rewrite: { state, done } (done settles when the rewrite is over)
+	async function startCompaction(table, by) {
 		if (!NAME.test(String(table))) throw new ValidationError('Table inconnue.');
 		const info = (await raw(`SELECT pg_total_relation_size(c.oid) AS bytes FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 			WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname = $1`, [table])).rows[0];
@@ -187,13 +200,12 @@ export function createStorage({ db, settings, cache, config = {}, audit, logs, n
 		if (!index) throw new ValidationError('Cette table n’a pas d’index pour être recopiée.');
 		// Claimed in the database: one compaction at a time whatever the process
 		const started = now();
-		const state = { state: 'running', table, before, startedAt: started, by: actor.id };
+		const state = { state: 'running', table, before, startedAt: started, by };
 		const claimed = await raw(`INSERT INTO settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value
 			WHERE settings.value::jsonb->>'state' IS DISTINCT FROM 'running' OR (settings.value::jsonb->>'startedAt')::bigint < $3 RETURNING key`,
 		[COMPACTION_KEY, JSON.stringify(state), started - COMPACTION_STALE_MS]);
 		if (!claimed.rows.length) throw new ConflictError('Une compaction est déjà en cours.');
-		await audit?.record({ actorId: actor.id, source: actor.source ?? 'panel', action: 'system.storage_compact', details: { table, before } });
-		db.transaction(async () => {
+		const done = db.transaction(async () => {
 			await raw('SET LOCAL statement_timeout = 0');
 			// Never queue behind a long read while holding everyone else back
 			await raw('SET LOCAL lock_timeout = \'15s\'');
@@ -201,13 +213,40 @@ export function createStorage({ db, settings, cache, config = {}, audit, logs, n
 		})().then(async () => {
 			const after = Number((await raw('SELECT pg_total_relation_size($1::regclass) AS bytes', [`public.${table}`])).rows[0].bytes);
 			await settings.set(COMPACTION_KEY, { ...state, state: 'done', after, endedAt: now() });
+			return after;
 		}, async (error) => {
 			logger.warn?.(`Compaction of ${table} failed:`, error?.message);
 			const message = /lock timeout/i.test(error?.message ?? '') ? 'la table était occupée, réessaie plus tard' : String(error?.message ?? error).slice(0, 200);
 			await settings.set(COMPACTION_KEY, { ...state, state: 'failed', error: message, endedAt: now() }).catch(() => null);
+			return null;
 		});
-		return state;
+		return { state, done };
 	}
 
-	return { getConfig, setConfig, sample, report, tick, compact, compactionState, tables };
+	// At night, the table with the most free room gives it back by itself (one a night, once a week each).
+	// Returns { table, done } when one was started, else null.
+	async function autoCompactTick() {
+		if (!autoCompact || !autoCompact.hours.includes(parisHour(now()))) return null;
+		const cfg = await getConfig();
+		if (!cfg.quotaMb || (await compactionState())?.state === 'running') return null;
+		const last = await settings.get(AUTO_KEY, {});
+		if (Object.values(last).some(at => now() - at < 12 * HOUR_MS)) return null;
+		const size = Number((await raw('SELECT pg_database_size(current_database()) AS bytes')).rows[0].bytes);
+		const room = cfg.quotaMb * 1048576 - size;
+		const candidate = (await tables(30))
+			.filter(t => t.schema === 'public' && t.free !== null && t.free >= autoCompact.minBytes && t.free >= t.bytes * autoCompact.share)
+			.filter(t => now() - (last[t.name] ?? 0) >= autoCompact.everyMs && room >= t.bytes * 1.2)
+			.sort((a, b) => b.free - a.free)[0];
+		if (!candidate) return null;
+		await settings.set(AUTO_KEY, { ...last, [candidate.name]: now() });
+		const { done } = await startCompaction(candidate.name, 'auto');
+		done.then(async (after) => {
+			if (after === null) return;
+			const saved = Math.max(0, candidate.bytes - after);
+			await logs?.log(null, 'system', { title: 'Table de la base compactée', description: `${candidate.name} : ${Math.round(candidate.bytes / 1048576)} Mo → ${Math.round(after / 1048576)} Mo, ${Math.round(saved / 1048576)} Mo rendus au disque (compaction de nuit).`, color: 'success' });
+		}).catch(error => logger.warn?.('Compaction log failed:', error?.message));
+		return { table: candidate.name, done };
+	}
+
+	return { getConfig, setConfig, sample, report, tick, compact, autoCompactTick, compactionState, tables };
 }

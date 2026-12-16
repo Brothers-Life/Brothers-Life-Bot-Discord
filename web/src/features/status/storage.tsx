@@ -203,7 +203,7 @@ export function StorageSection() {
               </li>
             ))}
           </ul>
-          <p className='text-xs text-muted-foreground'>« vides » : place libérée par le ménage mais encore réservée par la table ; elle sert aux nouvelles lignes, et une compaction la rend au disque. Estimation.</p>
+          <p className='text-xs text-muted-foreground'>« vides » : place libérée par le ménage mais encore réservée par la table ; elle sert aux nouvelles lignes. La table qui en a le plus est compactée seule la nuit (entre 3 h et 6 h, une par nuit, chacune au plus une fois par semaine) ; le bouton le fait tout de suite. Estimation.</p>
         </div>
       </div>
       {dialog}

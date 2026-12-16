@@ -109,3 +109,32 @@ test('compaction: needs the quota and the room, runs in the background, one at a
 	await db.raw('UPDATE settings SET value = $1 WHERE key = \'storage.compaction\'', [JSON.stringify({ state: 'running', table: 'x', startedAt: Date.now() })]);
 	await assert.rejects(storage.compact(admin, 'storage_samples'), /déjà en cours/);
 });
+
+test('night compaction: the table with the most free room is compacted by itself at night, once a week', async () => {
+	const night = new Date();
+	night.setUTCHours(3, 0, 0, 0);
+	let clock = night.getTime();
+	const db = await openTestDb();
+	const settings = createSettings(db);
+	const logged = [];
+	const storage = createStorage({
+		db, settings, now: () => clock, config: { DATABASE_QUOTA_MB: '100000' },
+		logs: { log: async (guildId, category, message) => logged.push(message) },
+		logger: { warn: () => undefined },
+		autoCompact: { hours: [3, 4, 5], minBytes: 0, share: 0.3, everyMs: 7 * DAY },
+	});
+	// A table left mostly empty by the cleaning
+	await db.raw('INSERT INTO storage_samples (ts, db_bytes) SELECT now() - make_interval(mins => i), i FROM generate_series(1, 20000) AS i');
+	await db.raw('DELETE FROM storage_samples WHERE db_bytes > 10');
+	await db.raw('ANALYZE storage_samples');
+	const started = await storage.autoCompactTick();
+	assert.equal(started.table, 'storage_samples');
+	assert.ok(await started.done > 0);
+	assert.equal((await storage.compactionState()).state, 'done');
+	await new Promise(resolve => setTimeout(resolve, 50));
+	assert.equal(logged[0].title, 'Table de la base compactée');
+	// Not twice the same night, and never by day
+	assert.equal(await storage.autoCompactTick(), null);
+	clock += 12 * HOUR;
+	assert.equal(await storage.autoCompactTick(), null);
+});
