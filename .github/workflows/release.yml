@@ -14,7 +14,8 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:17
+        # Mirror of the official image: Docker Hub answers 429 to the shared runners
+        image: public.ecr.aws/docker/library/postgres:17
         env:
           POSTGRES_PASSWORD: root
         ports:
