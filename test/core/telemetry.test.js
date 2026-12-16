@@ -128,7 +128,11 @@ test('config: validated, partial updates, audit', async () => {
 	assert.equal(cfg.alerts.moneyJump, 500000);
 	assert.equal(cfg.alerts.errors5min, 25);
 	assert.equal(cfg.retention.server_logs, 7);
-	assert.equal(cfg.retention.events, 365);
+	assert.equal(cfg.retention.events, 90);
+	// Game logs never kept longer than the cap (fixed 5 GB database disk)
+	assert.equal((await telemetry.setConfig(admin, { retention: { events: 365, server_logs: 400 } })).retention.events, 90);
+	assert.equal((await telemetry.config(admin)).retention.server_logs, 30);
+	await telemetry.setConfig(admin, { retention: { server_logs: 7 } });
 	assert.equal(cfg.timezone, 'America/Montreal');
 	assert.equal(cfg.ingestToken, undefined);
 	assert.equal(await telemetry.checkIngest('Bearer my-own-token-1234567890'), true);
@@ -393,7 +397,7 @@ test('purge: rows older than their retention go, by table', async () => {
 	await telemetry.setConfig(admin, { retention: { server_logs: 7 } });
 	await telemetry.ingestBatch({
 		logs: [{ ts: ago(8 * 24 * 60), line: 'old' }, { ts: ago(6 * 24 * 60), line: 'recent' }],
-		events: [{ type: 'event', subtype: 'chat', ts: ago(400 * 24 * 60), data: { message: 'very old' } }, { type: 'event', subtype: 'chat', data: { message: 'new' } }],
+		events: [{ type: 'event', subtype: 'chat', ts: ago(100 * 24 * 60), data: { message: 'very old' } }, { type: 'event', subtype: 'chat', data: { message: 'new' } }],
 	});
 	const removed = await telemetry.purgeTick();
 	assert.equal(removed.server_logs, 1);

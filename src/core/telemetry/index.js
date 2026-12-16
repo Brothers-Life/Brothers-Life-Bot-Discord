@@ -29,10 +29,14 @@ export const SETTINGS_KEY = 'telemetry.config';
 export const STREAM_INTERVAL_MS = 3000;
 // Tables purged by age and their default retention (days), as RETENTION_* of bl-panel-api
 export const RETENTION_DEFAULTS = {
-	events: 365, server_logs: 30, perf_metrics: 30, player_snapshots: 180, economy_snapshots: 365, vehicles_owned: 365,
+	events: 90, server_logs: 14, perf_metrics: 30, player_snapshots: 90, economy_snapshots: 365, vehicles_owned: 365,
 	alerts: 365, db_table_stats: 30, commands: 365, perf_windows: 90, perf_buckets: 90, profiler_runs: 90,
 	business_history: 180, business_totals: 365, money_flows: 365, health: 90,
 };
+// Longest retention allowed: the database disk is a fixed 5 GB volume (webgune) and the game logs filled it.
+// A longer stored value (old panel, earlier default) is brought back to it.
+export const RETENTION_MAX = { events: 90, server_logs: 30, player_snapshots: 90, perf_metrics: 30, db_table_stats: 30 };
+const capRetention = (table, days) => Math.min(days, RETENTION_MAX[table] ?? days);
 const ALERT_DEFAULTS = { errors5min: 25, moneyJump: 1_000_000, anticheatChannel: 'anticheat' };
 const DEFAULT_TIMEZONE = 'Europe/Paris';
 const CONFIG_TTL_MS = 15_000;
@@ -40,7 +44,9 @@ const CONFIG_TTL_MS = 15_000;
 // database disk that may be nearly full
 const PURGE_BATCH = 10_000;
 const PURGE_PAUSE_MS = 250;
-const PURGE_MAX_BATCHES = 2000;
+// Batches per hourly purge, all tables together (500 000 rows): a backlog of months goes over several hours
+// instead of writing gigabytes of journal at once on a full disk
+const PURGE_MAX_BATCHES = 50;
 // Game log tables bl_telemetry < 1.7.1 sent in a loop, and the removal of their copies
 const LOOPED_LOGS = ['sky_phone_billing_invoices'];
 const DEDUPE_KEY = 'telemetry.dedupe';
@@ -240,6 +246,7 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 			alerts: { ...base.alerts, ...stored?.alerts },
 			retention: { ...base.retention, ...stored?.retention },
 		};
+		for (const [table, days] of Object.entries(value.retention)) value.retention[table] = capRetention(table, days);
 		if (!value.ingestToken && config.TELEMETRY_INGEST_TOKEN) value.ingestToken = config.TELEMETRY_INGEST_TOKEN;
 		if (!value.fivemBase && config.TELEMETRY_FIVEM_BASE) value.fivemBase = config.TELEMETRY_FIVEM_BASE;
 		if (!validTimezone(value.timezone)) value.timezone = DEFAULT_TIMEZONE;
@@ -386,14 +393,16 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 	async function purgeOld() {
 		const { retention } = await getConfig();
 		const removed = {};
+		let budget = PURGE_MAX_BATCHES;
 		for (const table of Object.keys(RETENTION_DEFAULTS)) {
-			const days = Math.max(1, parseInt(retention[table], 10) || RETENTION_DEFAULTS[table]);
+			const days = capRetention(table, Math.max(1, parseInt(retention[table], 10) || RETENTION_DEFAULTS[table]));
 			removed[table] = 0;
 			// The perf rows have no index on the date alone (too big to build): their purge goes through (metric, ts)
 			const byMetric = table === 'perf_metrics' ? ' AND metric = ANY($2)' : '';
 			const params = table === 'perf_metrics' ? [days, PERF_METRICS] : [days];
 			// By batches so that the database is never blocked
-			for (let i = 0; i < PURGE_MAX_BATCHES; i++) {
+			while (budget > 0) {
+				budget--;
 				const r = await q(`DELETE FROM tel_${table} WHERE ctid IN (SELECT ctid FROM tel_${table} WHERE ts < now() - make_interval(days => $1)${byMetric} LIMIT ${PURGE_BATCH})`, params);
 				removed[table] += r.rowCount || 0;
 				if ((r.rowCount || 0) < PURGE_BATCH) break;
@@ -629,7 +638,7 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 					if (!(table in RETENTION_DEFAULTS)) throw new ValidationError(`Table inconnue : ${table}.`);
 					const n = Number(days);
 					if (!Number.isInteger(n) || n < 1 || n > 3650) throw new ValidationError('La durée de conservation doit être entre 1 et 3650 jours.');
-					next.retention[table] = n;
+					next.retention[table] = capRetention(table, n);
 				}
 				changed.push('conservation');
 			}
