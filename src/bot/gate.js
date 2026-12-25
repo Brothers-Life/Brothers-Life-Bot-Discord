@@ -19,7 +19,6 @@ export function createGate({ logger = console, now = Date.now, active = true } =
 	// key -> when it was handled
 	const seen = new Map();
 	const running = new Set();
-	let packet = null;
 	let key = null;
 
 	function start(name, execute, args) {
@@ -49,12 +48,11 @@ export function createGate({ logger = console, now = Date.now, active = true } =
 		},
 		// The packet discord.js is about to turn into events (they come out synchronously after it)
 		packet(next) {
-			packet = next;
-			key = null;
+			// Now, not when an event comes out: discord.js changes the packet meanwhile (a message ends up inside itself)
+			key = track ? packetKey(next) : null;
 		},
 		run(name, execute, args) {
 			if (state === 'closed') return undefined;
-			if (track && packet) key ??= packetKey(packet);
 			if (state === 'standby') {
 				buffer.push({ at: now(), key, name, execute, args });
 				if (buffer[0].at < now() - 2 * BUFFER_MS) buffer = trim(buffer, BUFFER_MS);

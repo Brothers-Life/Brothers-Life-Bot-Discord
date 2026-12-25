@@ -55,3 +55,18 @@ test('a failing handler is logged, settle waits for the running ones', async () 
 	assert.equal(finished, true);
 	assert.equal(errors.length, 1);
 });
+
+test('a packet changed by discord.js after its arrival (circular) is still handled, with the same key', async () => {
+	const gate = createGate({ active: false });
+	const packet = { t: 'MESSAGE_UPDATE', d: { id: '1', author: { id: '2' }, member: {} } };
+	const key = packetKey(structuredClone(packet));
+	gate.packet(packet);
+	packet.d.member.user = packet.d.author;
+	packet.d.author.member = packet.d.member;
+	let ran = 0;
+	gate.run('messageUpdate', () => { ran += 1; }, []);
+	assert.equal(gate.open([]), 1);
+	await gate.settle(100);
+	assert.equal(ran, 1);
+	assert.deepEqual(gate.close(), [key]);
+});

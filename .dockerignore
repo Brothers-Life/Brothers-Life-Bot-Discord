@@ -12,6 +12,7 @@ current.json
 !.git/HEAD
 !.git/packed-refs
 !.git/refs/heads/main
+!.git/refs/heads/bot
 .github
 docs/superpowers
 bruno
