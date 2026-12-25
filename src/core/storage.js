@@ -87,6 +87,15 @@ export function createStorage({ db, settings, cache, config = {}, audit, logs, n
 		});
 	}
 
+	// Share of the quota holding data: the free room inside the tables is used again before the disk grows
+	async function usedPct() {
+		const { quotaMb } = await getConfig();
+		if (!quotaMb) return null;
+		const size = Number((await raw('SELECT pg_database_size(current_database()) AS bytes')).rows[0].bytes);
+		const free = (await tables(30)).reduce((sum, t) => sum + (t.free ?? 0), 0);
+		return ((size - free) / (quotaMb * 1048576)) * 100;
+	}
+
 	async function report() {
 		const cfg = await getConfig();
 		const [size, samples, list, compaction, redis, archived] = await Promise.all([
@@ -248,5 +257,5 @@ export function createStorage({ db, settings, cache, config = {}, audit, logs, n
 		return { table: candidate.name, done };
 	}
 
-	return { getConfig, setConfig, sample, report, tick, compact, autoCompactTick, compactionState, tables };
+	return { getConfig, setConfig, sample, usedPct, report, tick, compact, autoCompactTick, compactionState, tables };
 }

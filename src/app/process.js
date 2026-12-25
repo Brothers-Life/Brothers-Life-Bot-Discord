@@ -16,6 +16,16 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'));
 export { consoleLog, ipc, logger };
 
+// Periodic tasks being run
+const working = new Set();
+
+// Lets the running tasks finish before another bot takes over (their timers are stopped first)
+export async function settleTasks(ms) {
+	let timer;
+	await Promise.race([Promise.allSettled([...working]), new Promise((resolve) => { timer = setTimeout(resolve, ms); })]);
+	clearTimeout(timer);
+}
+
 let shuttingDown = false;
 const cleanups = [];
 
@@ -55,6 +65,9 @@ export function every(ms, task, label, level = 'error') {
 		running = true;
 		taskStarted(label, ms);
 		let failure = null;
+		let finished;
+		const work = new Promise((resolve) => { finished = resolve; });
+		working.add(work);
 		try {
 			await task();
 		}
@@ -65,6 +78,8 @@ export function every(ms, task, label, level = 'error') {
 		finally {
 			taskEnded(label, failure);
 			running = false;
+			working.delete(work);
+			finished();
 		}
 	}, ms);
 }

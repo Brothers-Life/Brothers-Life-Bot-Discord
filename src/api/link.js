@@ -10,7 +10,12 @@ const SUBSCRIPTIONS = { tickets: ['subscribe', 'tickets'], dms: ['subscribe', 'd
 // Pure synchronous helpers of bot services, run on the local copy
 const LOCAL_METHODS = { tickets: new Set(['priorities']), fivemEvents: new Set(['types']) };
 
-export function createApiLink({ config, consoleLog, logger }) {
+// The bot hands over to a new one during its updates: calls made in between wait for it this long
+const HANDOVER_MS = 10_000;
+// Panel changes made meanwhile, told to the new bot when it links
+const MAX_WAITING_EVENTS = 200;
+
+export function createApiLink({ config, consoleLog, logger, handoverMs = HANDOVER_MS }) {
 	const events = new EventEmitter();
 	events.setMaxListeners(0);
 	let snapshot = { botUserId: null, status: { ready: false, ping: null, guilds: 0, uptime: null, user: null }, icons: {}, runtime: null, install: null };
@@ -18,6 +23,10 @@ export function createApiLink({ config, consoleLog, logger }) {
 	// { ws, peer } of the linked bot
 	let current = null;
 	let attached = null;
+	let closed = false;
+	// When the last bot left (null: none came yet, nothing to wait for)
+	let leftAt = null;
+	const waitingEvents = [];
 
 	function onEvent({ type, data }) {
 		if (type === 'snapshot') snapshot = data;
@@ -39,21 +48,37 @@ export function createApiLink({ config, consoleLog, logger }) {
 			peer.close(new Error('Link closed'));
 			if (current !== link) return;
 			current = null;
+			leftAt = Date.now();
 			snapshot = { ...snapshot, status: { ...snapshot.status, ready: false } };
 			logger.warn('The bot left the internal link.');
 			events.emit('disconnected');
 		});
 		logger.success('Linked to the bot');
+		for (const event of waitingEvents.splice(0)) peer.event(event.type, event.data);
 		events.emit('connected');
 	}
 
 	const rpc = {
 		call(target, method, args = [], service = null) {
-			if (!current) return Promise.reject(new BotUnavailableError());
-			return current.peer.call(target, method, args, service);
+			if (current) return current.peer.call(target, method, args, service);
+			const left = leftAt === null || closed ? 0 : leftAt + handoverMs - Date.now();
+			if (left <= 0) return Promise.reject(new BotUnavailableError());
+			return new Promise((resolve, reject) => {
+				const done = () => {
+					clearTimeout(timer);
+					events.off('connected', done);
+					events.off('closed', done);
+					if (current) current.peer.call(target, method, args, service).then(resolve, reject);
+					else reject(new BotUnavailableError());
+				};
+				const timer = setTimeout(done, left);
+				events.on('connected', done);
+				events.on('closed', done);
+			});
 		},
 		emit(type, data = null) {
-			current?.peer.event(type, data);
+			if (current) current.peer.event(type, data);
+			else if (leftAt !== null && Date.now() - leftAt < handoverMs && waitingEvents.length < MAX_WAITING_EVENTS) waitingEvents.push({ type, data });
 		},
 	};
 
@@ -172,8 +197,10 @@ export function createApiLink({ config, consoleLog, logger }) {
 			attached = attachInternalLink(server, { token: config.INTERNAL_TOKEN, onConnection: accept, logger });
 		},
 		close() {
+			closed = true;
 			current?.ws.terminate();
 			current = null;
+			events.emit('closed');
 			attached?.close();
 		},
 	};

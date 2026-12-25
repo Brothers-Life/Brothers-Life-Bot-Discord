@@ -583,6 +583,37 @@ export function createMusic({ db, network, audit, settings, backend, resolver, e
 			emit(guildId);
 		},
 
+		// What is playing everywhere, for the bot taking over during an update
+		handover() {
+			return [...players.values()].map(p => ({
+				guildId: p.guildId, channelId: p.channelId, textChannelId: p.textChannelId, fallbackTextChannelId: p.fallbackTextChannelId, messageId: p.messageId,
+				queue: p.queue, index: p.index, loop: p.loop, volume: p.volume, speed: p.speed, filters: [...p.filters], paused: p.paused, position: position(p),
+			}));
+		},
+
+		// Joins again and goes on where the previous bot stopped
+		async resume(saved = []) {
+			for (const s of saved) nextTrackId = Math.max(nextTrackId, ...s.queue.map(t => t.id + 1));
+			await Promise.all(saved.map(async ({ position: at, paused, ...state }) => {
+				if (players.has(state.guildId)) return;
+				try {
+					await backend.join(state.guildId, state.channelId);
+					if (players.has(state.guildId)) return;
+					const player = { ...state, filters: new Set(state.filters), paused: false, idleSince: null, loading: false };
+					players.set(state.guildId, player);
+					await start(player, current(player)?.live ? 0 : at);
+					if (paused && current(player)) {
+						await backend.pause(state.guildId);
+						player.paused = true;
+						emit(state.guildId);
+					}
+				}
+				catch (error) {
+					logger.warn('Music not resumed:', error.message);
+				}
+			}));
+		},
+
 		// The backend reports the end of a track (or an error while playing it)
 		async trackEnded(guildId, { error = null } = {}) {
 			const player = players.get(guildId);

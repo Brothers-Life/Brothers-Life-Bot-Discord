@@ -65,6 +65,15 @@ Dans Discord > OAuth2 > Redirects : `https://<domaine du panel>/api/auth/callbac
    Retire l'exposition publique, puis démarre `brl-bot`.
 3. **Accès au panel** : l'ancienne liste d'accès (`panel_users`) n'est pas reprise : les accès se donnent par les **rangs** du bot (permissions « Télémétrie FiveM » : `telemetry.view`, `.economy`, `.logs`, `.announce`, `.manage`).
 
+## Bot sans coupure
+
+Le bot tourne dans un service **web** (`brl-bot-live`), branche `bot`, build Dockerfile, mêmes variables que l'ancien service « Bot Discord » `brl-bot` :
+1. Mettre `brl-bot` à jour avec une version qui connaît le verrou (sinon les deux bots répondraient en même temps).
+2. Créer `brl-bot-live`, y recopier les variables de `brl-bot` (sans `PORT`) : il se connecte et attend (« Another bot is active »).
+3. Arrêter `brl-bot` : `brl-bot-live` prend la main. Garder l'ancien arrêté.
+
+**Archives** : `ARCHIVE_BASE_URL=https://manager.brotherslife.fr` et `ARCHIVE_KEY` (clé du service média, droit `files:write`) sur le bot seulement.
+
 ## À savoir
 
 - Le disque des services est éphémère : tout (images, transcripts, sauvegardes d'avant migration) est en base. Les sauvegardes planifiées de `brl-db` se règlent dans son onglet Sauvegardes.

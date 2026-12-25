@@ -14,6 +14,7 @@ import { createAlerts, ALERT_KINDS } from './alerts.js';
 import { scrub } from './privacy.js';
 import { createArchives, ARCHIVE_SOURCES } from './archive.js';
 import { createRollups } from './rollup.js';
+import { createVault } from './vault.js';
 
 // FiveM telemetry, port of the bl-panel-api service: the bl_telemetry resource of the game server sends its
 // data in batches (POST /v1/batch, ingest token), the bot scrapes /perf/ and /dynamic.json of the server,
@@ -39,6 +40,13 @@ export const RETENTION_DEFAULTS = {
 // Longest retention allowed in the tables: the game logs filled the database disk (2026-12-16). Older logs
 // stay readable in the archives. A longer stored value (old panel, earlier default) is brought back to it.
 export const RETENTION_MAX = { events: 365, server_logs: 30, player_snapshots: 90, perf_metrics: 30, db_table_stats: 30 };
+// The game events leave earlier when the database fills up (share really used, free room of the tables taken off):
+// archives stay readable from the panel, a full disk stops everything
+export const EVENTS_PRESSURE = [{ pct: 85, days: 30 }, { pct: 75, days: 60 }, { pct: 65, days: 90 }];
+export function pressedDays(days, pct) {
+	const step = pct === null ? null : EVENTS_PRESSURE.find(s => pct >= s.pct);
+	return step ? Math.min(days, step.days) : days;
+}
 const capRetention = (table, days) => Math.min(days, RETENTION_MAX[table] ?? days);
 const ALERT_DEFAULTS = { errors5min: 25, moneyJump: 1_000_000, anticheatChannel: 'anticheat' };
 const DEFAULT_TIMEZONE = 'Europe/Paris';
@@ -195,7 +203,7 @@ function parsePerf(body) {
 
 export { parsePerf };
 
-export function createTelemetry({ db, settings, logs, notifications, audit, config = {}, logger = console, fetchImpl = fetch, now = Date.now, screenBus = createScreenBus({ url: config.REDIS_URL, logger }) }) {
+export function createTelemetry({ db, settings, logs, notifications, audit, config = {}, logger = console, fetchImpl = fetch, now = Date.now, usedPct = async () => null, screenBus = createScreenBus({ url: config.REDIS_URL, logger }) }) {
 	// Errors are logged and give no rows, as in bl-panel-api: one broken event never loses the batch
 	// A failed write is data of the game that was lost: remembered (at most once a minute per kind of query) for
 	// the "Réception des données" page
@@ -281,7 +289,7 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 	const views = createViews({ q, getConfig, timezone, now });
 	const commands = createCommands({ q, raw });
 	const screen = createScreen({ q, raw, bus: screenBus });
-	const archives = createArchives({ raw, transaction: fn => db.transaction(fn), now });
+	const archives = createArchives({ raw, transaction: fn => db.transaction(fn), vault: createVault({ raw, config, fetchImpl }), logger, now });
 	const rollups = createRollups({ raw, settings, now, metrics: PERF_METRICS });
 
 	// A read view: permission checked, identifiers scrubbed from the answer
@@ -717,10 +725,14 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		purgeTick: async () => {
 			const { retention } = await getConfig();
 			const archived = {};
+			const pct = await usedPct().catch(() => null);
 			for (const source of Object.keys(ARCHIVE_SOURCES)) {
-				const days = capRetention(source, Math.max(1, parseInt(retention[source], 10) || RETENTION_DEFAULTS[source]));
+				const kept = capRetention(source, Math.max(1, parseInt(retention[source], 10) || RETENTION_DEFAULTS[source]));
+				const days = source === 'events' ? pressedDays(kept, pct) : kept;
+				if (days < kept) logger.info(`Database ${Math.round(pct)} % full: game events older than ${days} days are archived early.`);
 				archived[source] = (await archives.archiveOld(source, days)).rows;
 			}
+			await archives.sendAway();
 			const purged = await purgeOld();
 			purged.archived = archived;
 			purged.rolled_up = { perf_metrics: await rollups.rollup('perf_metrics'), db_table_stats: await rollups.rollup('db_table_stats') };

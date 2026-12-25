@@ -299,3 +299,18 @@ test('two additions to a playlist at the same time are both kept', async () => {
 	const saved = await music.playlists.get(list.id, ALICE);
 	assert.deepEqual(saved.tracks.map(t => t.title).sort(), ['A', 'B', 'C', 'D']);
 });
+
+test('update of the bot: the next one joins again and goes on with the same queue', async () => {
+	const { music, member, backend, core, executor } = await setup();
+	await music.play(member(ALICE), MAIN, 'playlist:A,B,C');
+	await music.skip(member(ALICE), MAIN);
+	const saved = JSON.parse(JSON.stringify(music.handover()));
+	const next = createMusic({ db: core.db, network: core.network, audit: core.audit, settings: core.settings, backend, resolver: executor.musicResolver, executor, logger: { warn: () => undefined } });
+	await next.resume(saved);
+	const state = await next.state(MAIN);
+	assert.deepEqual([state.current.title, state.upcoming.map(t => t.title), state.channelId], ['B', ['C'], VOICE]);
+	assert.equal(backend.joined.get(MAIN), VOICE);
+	await next.play(member(BOB), MAIN, 'D');
+	const ids = (await next.state(MAIN)).queue.map(t => t.id);
+	assert.equal(new Set(ids).size, ids.length);
+});

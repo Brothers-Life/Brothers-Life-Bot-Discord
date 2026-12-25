@@ -76,6 +76,13 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 - `tick()` chaque minute : début et fin des concours (annonce + notification `invite_contest`, lot remis à la main), gagnants du mois le 1er, départs manqués rattrapés une fois par heure seulement si la liste des membres est complète (≥ 95 % de `memberCount`).
 - Permissions `invites.view` / `.manage` ; audit `referrals.*` (la catégorie de log `invites` est déjà celle des invitations Discord créées/supprimées).
 
+### Mises à jour sans coupure (`src/bot.js`, `src/app/leader.js`, `src/bot/gate.js`)
+- Pendant une mise à jour, deux bots sont connectés à Discord ; seul celui qui tient le verrou PostgreSQL `brl_bot_leader` agit. L’autre met les événements en attente (`gate`), ouvre `PORT` quand il est prêt (c’est ce qui dit à webgune d’arrêter l’ancien), puis prend la main. L’ancien laisse dans `settings` `bot.handover` les événements déjà traités et la musique en cours ; le nouveau traite le reste une seule fois.
+- **Avant le verrou, rien ne doit être écrit ni envoyé** : tout ce qui agit va dans `core.init`, `ready.js` (appelé par `bot.activate()`) ou les tâches.
+- **Migrations compatibles avec la version d’avant** (l’ancien bot tourne encore pendant la migration) : ajouter colonnes et tables, jamais renommer ni supprimer dans la même version.
+- Le bot se déploie depuis la branche `bot`, avancée par la CI (`deploy-bot`) seulement si quelque chose qui le concerne a changé. Ne pas pousser dessus à la main.
+- Archives hors de la base : `src/core/telemetry/vault.js` (service média, `ARCHIVE_BASE_URL` + `ARCHIVE_KEY` sur le bot, fichiers chiffrés, clé dans `settings` `telemetry.archiveKey` : sans elle les archives sont perdues). Événements du jeu archivés plus tôt quand la base se remplit (`EVENTS_PRESSURE`).
+
 ### Suggestions et bugs (`src/core/feedback.js`, page `/feedback`)
 - `config.panelAtBottom` (vrai par défaut) : le panneau est reposté sous chaque nouveau message de son salon (`feedback.onMessage`, événement `feedbackMessage.js`, 2 s de délai). Les panneaux, messages collants et autres bots sont ignorés, sinon ils se répondraient en boucle.
 - `config.lockChannel` (vrai par défaut, sauf boîte staff) : écriture et création de fils fermées à @everyone dans le salon de publication, fils ouverts (`executor.lockFeedbackChannel`). Fait par `tick()` dans le bot ; permissions d’avant (ou erreur) gardées dans `settings` `feedback.lock:<salon>` et rendues quand plus aucune boîte ne le demande.

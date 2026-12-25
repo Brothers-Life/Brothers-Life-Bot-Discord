@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Client, Collection, GatewayIntentBits, Partials } from 'discord.js';
+import { Client, Collection, Events, GatewayIntentBits, Partials } from 'discord.js';
 import { createExecutor } from './executor.js';
+import { createGate } from './gate.js';
 import { loadCommands } from './loadCommands.js';
 import logger from '../utils/logger.js';
 import { cacheGuildInvites } from './invites.js';
@@ -16,7 +17,7 @@ const YOUTUBE_COOKIES_FILE = 'secret:youtube-cookies';
 
 // The client is created before the core (the core needs the executor);
 // the core is attached afterwards with attachCore().
-export function createBot({ dataDir = path.join(__dirname, '..', '..', 'data') } = {}) {
+export function createBot({ dataDir = path.join(__dirname, '..', '..', 'data'), standby = false } = {}) {
 	const client = new Client({
 		intents: [
 			GatewayIntentBits.Guilds,
@@ -35,6 +36,10 @@ export function createBot({ dataDir = path.join(__dirname, '..', '..', 'data') }
 		// Never @everyone/@here unless a message allows it explicitly (user text echoed in replies, templates…)
 		allowedMentions: { parse: ['users', 'roles'], repliedUser: true },
 	});
+	// standby: connected while another bot is active, its events wait until activate()
+	const gate = createGate({ logger, active: !standby });
+	if (standby) client.on(Events.Raw, packet => gate.packet(packet));
+	let onReady = null;
 	client.commands = new Collection();
 	client.cooldowns = new Collection();
 	// Buttons, select menus and modals, by customId prefix ("ticket:open:3" -> components/tickets.js)
@@ -70,6 +75,7 @@ export function createBot({ dataDir = path.join(__dirname, '..', '..', 'data') }
 	return {
 		client,
 		executor,
+		gate,
 
 		async attachCore(core) {
 			client.core = core;
@@ -100,14 +106,12 @@ export function createBot({ dataDir = path.join(__dirname, '..', '..', 'data') }
 			const eventsPath = path.join(__dirname, 'events');
 			for (const file of fs.readdirSync(eventsPath).filter(f => f.endsWith('.js'))) {
 				const event = await import(pathToFileURL(path.join(eventsPath, file)).href);
-				const handler = async (...args) => {
-					try {
-						await event.execute(...args);
-					}
-					catch (error) {
-						logger.error(`Error in event ${event.name}:`, error);
-					}
-				};
+				// Done by activate(): the connection alone must not touch anything
+				if (event.name === Events.ClientReady) {
+					onReady = event.execute;
+					continue;
+				}
+				const handler = (...args) => gate.run(event.name, event.execute, args);
 				if (event.once) client.once(event.name, handler);
 				else client.on(event.name, handler);
 			}
@@ -128,11 +132,29 @@ export function createBot({ dataDir = path.join(__dirname, '..', '..', 'data') }
 			client.on('warn', (message) => logger.warn(message));
 		},
 
-		// Resolves once the bot is connected and its servers are synced
-		async login(token) {
-			const ready = new Promise((resolve) => client.once('botSynced', resolve));
+		// Resolves once connected, servers in cache. Nothing is written or sent to Discord yet.
+		async connect(token) {
+			const ready = new Promise((resolve) => client.once(Events.ClientReady, resolve));
 			await client.login(token);
 			await ready;
+		},
+
+		// Starts handling events (those left by the previous bot included) and syncs the servers
+		async activate({ handled = null } = {}) {
+			const replayed = gate.open(handled);
+			if (replayed) logger.info(`${replayed} event(s) received during the handover handled now.`);
+			try {
+				await onReady?.(client);
+			}
+			catch (error) {
+				logger.error('Error in event clientReady:', error);
+			}
+		},
+
+		// Resolves once the bot is connected and its servers are synced
+		async login(token) {
+			await this.connect(token);
+			await this.activate();
 		},
 
 		async destroy() {

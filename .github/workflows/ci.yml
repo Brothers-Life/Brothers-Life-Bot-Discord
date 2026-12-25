@@ -47,3 +47,24 @@ jobs:
       - run: npm ci
       - run: npm run lint -- --quiet
       - run: npm run build
+
+  # The bot is deployed from the branch « bot »: moved only when something it uses changed (a change of the panel
+  # alone never restarts it), and only once everything above passed
+  deploy-bot:
+    needs: [bot, panel]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: deploy-bot
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          if git rev-parse --verify -q origin/bot >/dev/null \
+            && git diff --quiet origin/bot HEAD -- src package.json package-lock.json .npmrc assets scripts Dockerfile ':!src/web' ':!src/api' ':!src/api.js' ':!src/front.js'; then
+            echo "Nothing new for the bot."
+          else
+            git push origin HEAD:refs/heads/bot
+          fi

@@ -31,7 +31,7 @@ export type Storage = {
   tables: Table[]
   compaction: Compaction | null
   redis: { used: number; max: number } | null
-  archives: { parts: number; rows: number; rawBytes: number; bytes: number } | null
+  archives: { parts: number; rows: number; rawBytes: number; bytes: number; remoteBytes?: number } | null
 }
 
 const TONE: Record<Level, { bar: string; text: string; pill: 'success' | 'warning' | 'danger'; label: string }> = {
@@ -173,7 +173,7 @@ export function StorageSection() {
         <div className='grid grid-cols-[minmax(0,1fr)] gap-3 text-sm sm:grid-cols-2 xl:grid-cols-4'>
           <Fact icon={TrendingUp} label='Croissance' value={s.growthPerDay === null ? 'mesure en cours' : s.growthPerDay > 0 ? `+${bytes(s.growthPerDay)} / jour` : 'stable'} />
           <Fact icon={HardDrive} label='Pleine vers' value={s.fullAt ? new Date(s.fullAt).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) : s.quota ? 'pas à ce rythme' : '–'} hint={s.daysLeft !== null ? `dans ${Math.round(s.daysLeft)} jour(s)` : undefined} tone={s.daysLeft !== null && s.daysLeft < 30 ? 'text-warning' : undefined} />
-          <Fact icon={Archive} label='Logs archivés' value={s.archives?.parts ? bytes(s.archives.bytes) : 'aucun'} hint={s.archives?.parts ? `${bytes(s.archives.rawBytes)} sans compression` : 'après 6 mois'} link={can('telemetry.logs') ? '/telemetry/archives' : undefined} />
+          <Fact icon={Archive} label='Logs archivés' value={s.archives?.parts ? bytes(s.archives.bytes) : 'aucun'} hint={s.archives?.parts ? `${bytes(s.archives.rawBytes)} sans compression${s.archives.remoteBytes ? `, dont ${bytes(s.archives.remoteBytes)} hors de la base` : ''}` : 'après 6 mois'} link={can('telemetry.logs') ? '/telemetry/archives' : undefined} />
           <Fact icon={MemoryStick} label='Cache Redis' value={s.redis ? bytes(s.redis.used) : 'non relié'} hint={s.redis ? (s.redis.max ? `sur ${bytes(s.redis.max)}` : 'sans limite fixée') : undefined} />
         </div>
 

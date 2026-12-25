@@ -48,6 +48,8 @@ async function setup() {
 		apiLink.close();
 		server.close();
 	};
+	close.bot = () => botLink.close();
+	close.next = () => createBotLink({ config, core: botCore, executor, runtime, consoleLog: { subscribe: () => () => undefined }, logger: silent });
 	return { db, executor, botCore, apiCore, apiLink, owner, lines, close };
 }
 
@@ -107,5 +109,23 @@ test('the bot status and its console reach the API', async () => {
 	assert.equal(apiLink.connected, true);
 	assert.equal(apiLink.botRuntime.info().version, 'v-test');
 	assert.equal(await apiLink.botRuntime.restart(), 'restarted');
+	await close();
+});
+
+test('bot replaced during an update: calls and panel changes made in between reach the next one', async () => {
+	const { executor, botCore, apiCore, apiLink, owner, close } = await setup();
+	const gone = once(apiLink.events, 'disconnected');
+	await close.bot();
+	await gone;
+	const call = apiCore.executor.addRole(MAIN, ALICE, '700000000000000009');
+	await apiCore.audit.record({ actorId: owner.id, source: 'panel', action: 'handover.test' });
+	const got = [];
+	botCore.remoteAudit = async (entry) => { got.push(entry.action); };
+	const next = close.next();
+	next.start();
+	await call;
+	assert.deepEqual(executor.calls.at(-1), ['addRole', MAIN, ALICE, '700000000000000009']);
+	await until(() => got.includes('handover.test'));
+	await next.close();
 	await close();
 });

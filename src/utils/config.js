@@ -74,6 +74,9 @@ export function parseConfig(vars, { role: processRole = 'all' } = {}) {
 		// Optional Brothers Life media service; its read key is only used by the API process
 		MEDIA_BASE_URL: str('MEDIA_BASE_URL').replace(/\/+$/, ''),
 		MEDIA_READ_KEY: str('MEDIA_READ_KEY'),
+		// Same service: old game logs sent there, encrypted (key with files:write, bot process only)
+		ARCHIVE_BASE_URL: str('ARCHIVE_BASE_URL').replace(/\/+$/, ''),
+		ARCHIVE_KEY: str('ARCHIVE_KEY'),
 		// Variables of the old FiveM panel (bl-panel-api, bl-panel-front) copied as they were: taken over once
 		// (telemetry settings, panel access as ranks), see src/core/telemetry/legacy.js
 		// (a value pasted from a .env may have kept its comment: "123   # à remplir")
@@ -140,6 +143,7 @@ export function parseConfig(vars, { role: processRole = 'all' } = {}) {
 			problems.push('MEDIA_BASE_URL must be an http(s) URL without credentials, query or fragment');
 		}
 	}
+	if (config.ARCHIVE_BASE_URL && !/^https:\/\/[^/]+$/.test(config.ARCHIVE_BASE_URL)) problems.push('ARCHIVE_BASE_URL must look like https://host, without path');
 	if (config.GITHUB_REPO && !/^[\w.-]+\/[\w.-]+$/.test(config.GITHUB_REPO)) {
 		problems.push('GITHUB_REPO must look like owner/repo');
 	}

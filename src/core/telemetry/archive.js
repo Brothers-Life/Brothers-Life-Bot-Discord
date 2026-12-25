@@ -49,12 +49,13 @@ const nextMonth = month => {
 const iso = v => (v instanceof Date ? v.toISOString() : v);
 
 // transaction(fn): db.transaction, the queries of fn run in one transaction
-export function createArchives({ raw, transaction, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+export function createArchives({ raw, transaction, vault = null, logger = console, now = Date.now, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
 	// Moves the rows of `source` older than `days` into archives, oldest month first, a part at a time
 	// (one transaction each: archived and deleted together, or not at all). Stops after maxMs.
 	async function archiveOld(source, days, { maxMs = 3 * 60_000, partRows = PART_ROWS } = {}) {
 		const def = ARCHIVE_SOURCES[source];
-		const cutoff = new Date(now() - days * 86_400_000);
+		// Whole days only: an hourly run would cut a tiny part each time
+		const cutoff = new Date(Math.floor((now() - days * 86_400_000) / 86_400_000) * 86_400_000);
 		const started = now();
 		let parts = 0;
 		let rows = 0;
@@ -94,6 +95,29 @@ export function createArchives({ raw, transaction, now = Date.now, sleep = ms =>
 		return rows.length;
 	}
 
+	// Sends the archives still in the database to the file host, oldest first. The content is only taken out of the
+	// database once read back from there. Stops at the first failure: the next run tries again.
+	async function sendAway({ maxMs = 3 * 60_000 } = {}) {
+		if (!vault?.enabled) return 0;
+		const started = now();
+		let sent = 0;
+		while (now() - started < maxMs) {
+			const r = (await raw('SELECT id, source, to_char(month, \'YYYY-MM\') AS month, part, data FROM tel_archives WHERE data IS NOT NULL ORDER BY id LIMIT 1')).rows[0];
+			if (!r) break;
+			try {
+				const file = await vault.put(`${r.source}-${r.month}-${r.part}.bin`, `archives/${r.source}/${r.month}`, r.data);
+				await raw('UPDATE tel_archives SET data = NULL, remote_id = $2, remote_url = $3 WHERE id = $1', [r.id, file.id, file.url]);
+				sent++;
+			}
+			catch (error) {
+				logger.warn('Archive not sent to the file host:', error.message);
+				break;
+			}
+			await sleep(250);
+		}
+		return sent;
+	}
+
 	// Months archived, newest first: { source, month, parts, rows, rawBytes, bytes, first, last, kinds }
 	async function list() {
 		const { rows } = await raw(`SELECT id, source, to_char(month, 'YYYY-MM') AS month, part, first_ts, last_ts, rows, raw_bytes, bytes, kinds
@@ -115,14 +139,14 @@ export function createArchives({ raw, transaction, now = Date.now, sleep = ms =>
 	}
 
 	async function totals() {
-		const r = (await raw('SELECT COUNT(*)::int AS parts, COALESCE(SUM(rows), 0) AS rows, COALESCE(SUM(raw_bytes), 0) AS raw, COALESCE(SUM(bytes), 0) AS bytes FROM tel_archives')).rows[0];
-		return { parts: r.parts, rows: Number(r.rows), rawBytes: Number(r.raw), bytes: Number(r.bytes) };
+		const r = (await raw('SELECT COUNT(*)::int AS parts, COALESCE(SUM(rows), 0) AS rows, COALESCE(SUM(raw_bytes), 0) AS raw, COALESCE(SUM(bytes), 0) AS bytes, COALESCE(SUM(bytes) FILTER (WHERE data IS NULL), 0) AS remote FROM tel_archives')).rows[0];
+		return { parts: r.parts, rows: Number(r.rows), rawBytes: Number(r.raw), bytes: Number(r.bytes), remoteBytes: Number(r.remote) };
 	}
 
 	async function readPart(id) {
-		const r = (await raw('SELECT source, data FROM tel_archives WHERE id = $1', [id])).rows[0];
+		const r = (await raw('SELECT source, data, remote_url FROM tel_archives WHERE id = $1', [id])).rows[0];
 		if (!r) return null;
-		const text = (await unbrotli(r.data)).toString('utf8');
+		const text = (await unbrotli(r.data ?? await vault.get(r.remote_url))).toString('utf8');
 		return { source: r.source, rows: text.split('\n').filter(Boolean).map(line => JSON.parse(line)) };
 	}
 
@@ -168,5 +192,5 @@ export function createArchives({ raw, transaction, now = Date.now, sleep = ms =>
 		return Readable.from(lines());
 	}
 
-	return { archiveOld, list, totals, search, download, readPart };
+	return { archiveOld, sendAway, list, totals, search, download, readPart };
 }

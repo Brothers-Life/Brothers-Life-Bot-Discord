@@ -74,3 +74,12 @@ Les versions 1.x ne peuvent pas être réinstallées depuis le panel sur une bas
 | `TRUST_PROXY` | API | Adresse(s) du front, pour lire l'IP réelle des visiteurs (`X-Forwarded-For`) ; `true` si seul le front peut joindre l'API |
 | `API_URL` | front, bot | Adresse privée de l'API (`http://api:3001`) : le front y relaie `/api`, le bot s'y connecte |
 | `WEB_PUBLIC_URL`, `WEB_MODE`, `TLS_*` | front (et API/bot pour les liens) | Adresse publique du panel et HTTPS |
+
+## Mises à jour sans coupure
+
+1. Le nouveau bot démarre à côté de l'ancien, applique les migrations, se connecte à Discord et attend sans rien faire.
+2. Il ouvre `PORT` : l'hébergeur sait qu'il est prêt et demande à l'ancien de s'arrêter.
+3. L'ancien finit ce qu'il fait (2 s au plus), note les événements traités et la musique en cours, puis rend le verrou PostgreSQL.
+4. Le nouveau prend le verrou, traite les événements arrivés entre-temps et rejoint les salons vocaux.
+
+Il faut pour cela un hébergement qui lance la nouvelle copie avant d'arrêter l'ancienne : sur webgune, un service **web** (jamais un service « Bot », qui arrête d'abord). Avec deux copies permanentes, la seconde prend la main si la première tombe.

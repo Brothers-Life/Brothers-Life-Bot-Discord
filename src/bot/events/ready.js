@@ -63,6 +63,4 @@ export async function execute(client) {
 		customSync = setTimeout(() => syncCustomCommands(client).catch(error => logger.warn('Custom commands sync failed:', error.message)), 2000);
 	});
 	setInterval(() => syncCustomCommands(client).catch(() => null), 10 * 60_000).unref();
-
-	client.emit('botSynced');
 }
