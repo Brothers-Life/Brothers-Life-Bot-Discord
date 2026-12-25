@@ -13,6 +13,7 @@ import { createScreenBus } from './screenBus.js';
 import { createAlerts, ALERT_KINDS } from './alerts.js';
 import { scrub } from './privacy.js';
 import { createArchives, ARCHIVE_SOURCES } from './archive.js';
+import { createSearchIndexes } from './searchIndexes.js';
 import { createRollups } from './rollup.js';
 import { createVault } from './vault.js';
 
@@ -222,6 +223,15 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 		return { rows: [], rowCount: 0 };
 	});
 	const raw = (text, values) => db.raw(text, values);
+	// A query cut after `ms` says so (timedOut) instead of passing for an empty answer
+	const timed = (text, values, ms) => db.transaction(async () => {
+		await raw(`SET LOCAL statement_timeout = ${Math.round(ms)}`);
+		return raw(text, values);
+	})().catch((error) => {
+		if (error.code === '57014') return { rows: [], timedOut: true };
+		logger.warn?.(`Telemetry search failed: ${error.message}`);
+		throw error;
+	});
 
 	logs?.registerCategory?.('telemetry', 'FiveM — alertes (anticheat, serveur, argent)', ALERT_KINDS);
 
@@ -286,10 +296,11 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 	const perf = createPerf({ q });
 	const snapshots = createSnapshots({ q, now });
 	const ingest = createIngest({ q, perf, snapshots, raiseAlert: alerts.raiseAlert, repeatAlert: alerts.repeat, now });
-	const views = createViews({ q, getConfig, timezone, now });
+	const views = createViews({ q, timed, getConfig, timezone, now });
 	const commands = createCommands({ q, raw });
 	const screen = createScreen({ q, raw, bus: screenBus });
 	const archives = createArchives({ raw, transaction: fn => db.transaction(fn), vault: createVault({ raw, config, fetchImpl }), logger, now });
+	const searchIndexes = createSearchIndexes({ options: db.options, raw, usedPct, logger, now });
 	const rollups = createRollups({ raw, settings, now, metrics: PERF_METRICS });
 
 	// A read view: permission checked, identifiers scrubbed from the answer
@@ -740,6 +751,8 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 			await screen.purge();
 			return purged;
 		},
+		// Every 10 minutes until they are all there (the first run builds them)
+		searchIndexTick: () => searchIndexes.ensure(),
 		archives,
 		rollups,
 		dedupeLoopedLogs,

@@ -1,8 +1,9 @@
-import { useDeferredValue, useState } from 'react'
+import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { ChevronRight, Folder, Image, Link2, Search } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import { EmptyState, Page, Pill, Section } from '@/components/app/ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -22,7 +23,7 @@ type FolderListing = { folder: FolderItem | null; children: FolderItem[] }
 function MediaLibrary() {
   const [folder, setFolder] = useState('')
   const [text, setText] = useState('')
-  const q = useDeferredValue(text.trim())
+  const q = useDebounced(text.trim())
   const config = useMediaConfig()
   const folders = useQuery({
     queryKey: ['media-folders', folder],
@@ -32,8 +33,9 @@ function MediaLibrary() {
   const files = useInfiniteQuery({
     queryKey: ['media-images', folder, q],
     initialPageParam: '',
-    queryFn: ({ pageParam }) => api<{ items: MediaFile[]; nextCursor: string | null }>(
+    queryFn: ({ pageParam, signal }) => api<{ items: MediaFile[]; nextCursor: string | null }>(
       `/media/images?folder=${encodeURIComponent(folder)}&q=${encodeURIComponent(q)}${pageParam ? `&cursor=${encodeURIComponent(pageParam)}` : ''}`,
+      { signal },
     ),
     getNextPageParam: (last) => last.nextCursor ?? undefined,
     enabled: config.data?.enabled === true,

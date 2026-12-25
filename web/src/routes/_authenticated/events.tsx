@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { ChevronRight, Search } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import type { Guild, NetworkEvent } from '@/lib/types'
 import { ago, dateTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -32,15 +33,6 @@ const CATEGORY_LABELS: Record<string, string> = {
   server: 'Serveur',
 }
 const DANGER_TYPES = new Set(['message_delete', 'message_bulk_delete', 'role_delete', 'channel_delete', 'emoji_delete'])
-
-function useDebounced<T>(value: T, ms = 350) {
-  const [debounced, setDebounced] = useState(value)
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), ms)
-    return () => clearTimeout(timer)
-  }, [value, ms])
-  return debounced
-}
 
 function Details({ event }: { event: NetworkEvent }) {
   const d = event.details ?? {}
@@ -74,15 +66,16 @@ function EventsPage() {
   const query = useInfiniteQuery({
     queryKey: ['events', guildId, category, userFilter, q],
     initialPageParam: undefined as number | undefined,
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const params = new URLSearchParams({ limit: String(PAGE) })
       if (guildId !== 'all') params.set('guildId', guildId)
       if (category !== 'all') params.set('category', category)
       if (userFilter) params.set('userId', userFilter)
       if (q) params.set('q', q)
       if (pageParam) params.set('before', String(pageParam))
-      return api<NetworkEvent[]>(`/events?${params}`)
+      return api<NetworkEvent[]>(`/events?${params}`, { signal })
     },
+    placeholderData: (prev) => prev,
     getNextPageParam: (last) => (last.length === PAGE ? last.at(-1)?.id : undefined),
     refetchInterval: 20_000,
   })

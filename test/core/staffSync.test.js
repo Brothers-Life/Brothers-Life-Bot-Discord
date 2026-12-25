@@ -144,6 +144,9 @@ test('members: search by name across the network, exact names first, or by ID', 
 	assert.deepEqual((await core.members.search('@max')).map(m => m.id), ['300000000000000003']);
 	assert.equal((await core.members.search('p')).length, 0, 'at least 2 characters');
 	assert.equal((await core.members.search(ALICE))[0].id, ALICE, 'an ID still works');
+	assert.deepEqual((await core.members.search('hef')).map(m => m.id), ['300000000000000002'], 'anywhere in a nickname');
+	executor.guildMembers.set(OTHER, [{ id: '300000000000000004', username: 'x4', nickname: 'Hélène 𝓟𝓮𝓽𝓲𝓽' }]);
+	assert.deepEqual((await core.members.search('helene petit')).map(m => m.id), ['300000000000000004'], 'accents and fancy letters');
 });
 
 test('members: the whole network by default, one entry per person, sorted and paginated; bots hidden', async () => {

@@ -130,8 +130,11 @@ export function createExecutor(client) {
 
 	// channelId -> webhook used to answer tickets from the panel
 	const ticketWebhooks = new Map();
-	// guildId -> full member fetch in progress or done (one at a time per server: Discord rate-limits it)
-	const memberFetches = new Map();
+	// A search waits this long for a list still loading (bot just started), then goes on with the members known
+	const MEMBER_WAIT_MS = 3000;
+	// Discord refuses the same full list twice within 30 s; a cache far below the member count is loaded again after 10 min
+	const MEMBER_RETRY_MS = 30_000;
+	const MEMBER_RELOAD_MS = 10 * 60_000;
 
 	function guildOf(guildId) {
 		const guild = client.guilds.cache.get(guildId);
@@ -142,14 +145,24 @@ export function createExecutor(client) {
 	// Servers whose whole member list was loaded: the gateway then keeps it up to date (joins, leaves, role changes)
 	const fullMemberLists = new Set();
 	const memberLoads = new Map();
+	// guildId -> time of the last load, done or failed
+	const memberLoadedAt = new Map();
 	async function allMembers(guild) {
-		if (fullMemberLists.has(guild.id)) return;
+		const size = guild.members.cache.size;
+		const since = Date.now() - (memberLoadedAt.get(guild.id) ?? 0);
+		if (fullMemberLists.has(guild.id) && (size >= guild.memberCount * 0.9 || since < MEMBER_RELOAD_MS)) return;
+		// Already all there (loaded elsewhere, small server sent whole at connection)
+		if (size > 0 && size >= guild.memberCount) return void fullMemberLists.add(guild.id);
 		if (!memberLoads.has(guild.id)) {
+			if (since < MEMBER_RETRY_MS) return;
 			memberLoads.set(guild.id, guild.members.fetch()
 				.then(() => fullMemberLists.add(guild.id))
-				// Not loaded (timeout on a huge server...): the cache is used as it is, and the load is tried again next time
+				// Not loaded (timeout on a huge server...): the cache is used as it is, and the load is tried again later
 				.catch(() => null)
-				.finally(() => memberLoads.delete(guild.id)));
+				.finally(() => {
+					memberLoadedAt.set(guild.id, Date.now());
+					memberLoads.delete(guild.id);
+				}));
 		}
 		await memberLoads.get(guild.id);
 	}
@@ -1416,15 +1429,9 @@ export function createExecutor(client) {
 		async listMembers(guildId) {
 			const guild = client.guilds.cache.get(guildId);
 			if (!guild) return [];
-			const last = memberFetches.get(guildId);
-			const stale = !last || (guild.members.cache.size < guild.memberCount * 0.9 && Date.now() - last.at > 10 * 60_000);
-			if (stale || last.pending) {
-				if (!last?.pending) {
-					const fetch = { pending: true, at: Date.now(), promise: guild.members.fetch().finally(() => { fetch.pending = false; }) };
-					memberFetches.set(guildId, fetch);
-				}
-				await memberFetches.get(guildId).promise.catch(() => undefined);
-			}
+			let timer;
+			await Promise.race([allMembers(guild), new Promise((resolve) => { timer = setTimeout(resolve, MEMBER_WAIT_MS); })]);
+			clearTimeout(timer);
 			return [...guild.members.cache.values()].map(m => ({
 				id: m.id,
 				username: m.user.username,
@@ -1440,21 +1447,17 @@ export function createExecutor(client) {
 			}));
 		},
 
-		// Discord's member search: beginning of username or nickname
-		async searchMembers(guildId, query, limit = 10) {
-			const guild = client.guilds.cache.get(guildId);
-			if (!guild) return [];
-			const members = await guild.members.search({ query, limit });
-			return [...members.values()].map(m => ({
-				id: m.id,
-				username: m.user.username,
-				globalName: m.user.globalName,
-				nickname: m.nickname,
-				avatar: m.displayAvatarURL({ size: 64 }),
-			}));
+		// Loads the member lists ahead, one server after the other, so that the first search of the panel does not wait
+		async loadMembers(guildIds) {
+			for (const id of guildIds) {
+				const guild = client.guilds.cache.get(id);
+				if (guild) await allMembers(guild);
+			}
 		},
 
 		async getMemberInfo(guildId, userId) {
+			// The whole list is known: someone missing from it is not on the server (no request to Discord)
+			if (fullMemberLists.has(guildId) && client.guilds.cache.has(guildId) && !client.guilds.cache.get(guildId).members.cache.has(userId)) return null;
 			const member = await memberOf(guildOf(guildId), userId);
 			if (!member) return null;
 			return {

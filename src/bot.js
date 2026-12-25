@@ -110,6 +110,7 @@ run(async () => {
 
 	if (isShuttingDown()) return;
 	timers = [...startTasks({ core, every }), ...startUpdateCheck({ config, versions, logger })];
+	core.network.activeIds().then(ids => bot.executor.loadMembers(ids)).catch(error => logger.warn('Member lists not loaded:', error.message));
 
 	ipc.send({ type: 'ready', version: `v${pkg.version}`, schemaVersion: await schemaVersion(db) });
 	logger.success('Bot ready.');

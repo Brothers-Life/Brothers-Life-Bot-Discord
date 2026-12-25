@@ -1,8 +1,9 @@
-import { useDeferredValue, useState } from 'react'
+import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Archive, ArrowLeft, Download, FileArchive, Rows3, Search, Shrink } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import { EmptyState, Page, Pill, Section, StatCards } from '@/components/app/ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -41,13 +42,13 @@ const logColumns: Column<Row>[] = [
 // One archived month: filters, rows by pages of 200 (read part after part on the server)
 function MonthView({ month, onBack }: { month: Month; onBack: () => void }) {
   const [text, setText] = useState('')
-  const term = useDeferredValue(text.trim())
+  const term = useDebounced(text.trim())
   const [kind, setKind] = useState('')
   const kinds = Object.entries(month.kinds).sort((a, b) => b[1] - a[1])
   const q = useInfiniteQuery({
     queryKey: ['telemetry', 'archives', month.source, month.month, term, kind],
     initialPageParam: null as RowsPage['next'],
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const params = new URLSearchParams({ source: month.source, month: month.month })
       if (term) params.set('q', term)
       if (kind) params.set('kind', kind)
@@ -55,7 +56,7 @@ function MonthView({ month, onBack }: { month: Month; onBack: () => void }) {
         params.set('part', String(pageParam.part))
         params.set('offset', String(pageParam.offset))
       }
-      return api<RowsPage>(`/telemetry/archives/rows?${params}`)
+      return api<RowsPage>(`/telemetry/archives/rows?${params}`, { signal })
     },
     getNextPageParam: (last) => last.next,
   })

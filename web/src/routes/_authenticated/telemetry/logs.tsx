@@ -1,8 +1,9 @@
-import { useDeferredValue, useState } from 'react'
+import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Pause, Play, Search } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import { Page, Pill } from '@/components/app/ui'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,7 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ChartCard, TimeChart, type Serie } from '@/features/telemetry/charts'
 import { clean, dt, msOf, num } from '@/features/telemetry/format'
 import type { LogsView } from '@/features/telemetry/types'
-import { ConsoleLine, LevelPill, PlayerLink, QueryError, Segmented, StreamPill, TableSection, type Column } from '@/features/telemetry/ui'
+import { ConsoleLine, LevelPill, PlayerLink, PartialSearch, QueryError, Segmented, StreamPill, TableSection, type Column } from '@/features/telemetry/ui'
 import { useTelemetryStream } from '@/features/telemetry/use-stream'
 
 export const Route = createFileRoute('/_authenticated/telemetry/logs')({
@@ -39,13 +40,13 @@ const chatColumns: Column<ChatRow>[] = [
 
 function TelemetryLogs() {
   const [text, setText] = useState('')
-  const term = useDeferredValue(text.trim())
+  const term = useDebounced(text.trim())
   const [level, setLevel] = useState('')
   const [live, setLive] = useState(true)
   const params = new URLSearchParams()
   if (term) params.set('q', term)
   if (level) params.set('level', level)
-  const q = useQuery({ queryKey: ['telemetry', 'logs', params.toString()], queryFn: () => api<LogsView>(`/telemetry/logs?${params}`), refetchInterval: 60_000, placeholderData: (prev) => prev })
+  const q = useQuery({ queryKey: ['telemetry', 'logs', params.toString()], queryFn: ({ signal }) => api<LogsView>(`/telemetry/logs?${params}`, { signal }), refetchInterval: 60_000, placeholderData: (prev) => prev })
 
   // Lines received live, shown above the last full load (which the next refresh replaces)
   const [extraLogs, setExtraLogs] = useState<LogRow[]>([])
@@ -93,6 +94,7 @@ function TelemetryLogs() {
             </div>
             <Segmented label='Niveau' value={level} options={LEVELS} onChange={setLevel} />
           </div>
+          <PartialSearch covered={d.covered} />
           <TableSection title='Console du serveur' description={`${logs!.length} dernières lignes`} exportName='console' rows={logs} columns={logColumns} minWidth='44rem' maxHeight='40rem' empty='Aucune ligne ne correspond.' rowClassName={fresh} />
           <TableSection title='Chat et commandes' exportName='chat' rows={chat} columns={chatColumns} minWidth='36rem' maxHeight='32rem' empty='Rien pour le moment.' rowClassName={fresh} />
         </div>

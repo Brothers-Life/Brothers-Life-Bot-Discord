@@ -1,8 +1,9 @@
-import { useDeferredValue, useState } from 'react'
+import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Gavel, ListChecks, MapPinned, Search, Users } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import { cn } from '@/lib/utils'
 import { Page, Pill, StatCards, UserAvatar, type Tone } from '@/components/app/ui'
 import { Input } from '@/components/ui/input'
@@ -31,12 +32,12 @@ function TelemetryStaff() {
   const [cat, setCat] = useState('')
   const [text, setText] = useState('')
   const [shown, setShown] = useState<StaffItem | null>(null)
-  const term = useDeferredValue(text.trim())
+  const term = useDebounced(text.trim())
   const params = new URLSearchParams({ days: String(days) })
   if (staff) params.set('staff', staff)
   if (cat) params.set('cat', cat)
   if (term) params.set('q', term)
-  const q = useQuery({ queryKey: ['telemetry', 'staff', params.toString()], queryFn: () => api<StaffView>(`/telemetry/staff?${params}`), refetchInterval: 60_000, placeholderData: (prev) => prev })
+  const q = useQuery({ queryKey: ['telemetry', 'staff', params.toString()], queryFn: ({ signal }) => api<StaffView>(`/telemetry/staff?${params}`, { signal }), refetchInterval: 60_000, placeholderData: (prev) => prev })
   const d = q.data
   const cats = d?.categories ?? {}
   const sum = (...k: string[]) => k.reduce((s, x) => s + (cats[x] ?? 0), 0)

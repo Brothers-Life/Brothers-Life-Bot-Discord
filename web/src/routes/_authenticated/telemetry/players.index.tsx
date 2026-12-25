@@ -1,8 +1,9 @@
-import { useDeferredValue, useState } from 'react'
+import { useState } from 'react'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import { cn } from '@/lib/utils'
 import { Notice, Page, Pill } from '@/components/app/ui'
 import { Input } from '@/components/ui/input'
@@ -18,12 +19,12 @@ export const Route = createFileRoute('/_authenticated/telemetry/players/')({
 function TelemetryPlayers() {
   const navigate = useNavigate()
   const [text, setText] = useState('')
-  const q = useDeferredValue(text.trim())
+  const q = useDebounced(text.trim())
   // Characters deleted in the game are hidden unless asked for
   const [state, setState] = useState<'active' | 'deleted' | 'all'>('active')
   const players = useQuery({
     queryKey: ['telemetry', 'players', q, state],
-    queryFn: () => api<PlayerList>(`/telemetry/players?q=${encodeURIComponent(q)}&state=${state}`),
+    queryFn: ({ signal }) => api<PlayerList>(`/telemetry/players?q=${encodeURIComponent(q)}&state=${state}`, { signal }),
     placeholderData: (prev) => prev,
   })
   const list = players.data?.players

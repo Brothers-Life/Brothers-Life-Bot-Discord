@@ -1,8 +1,9 @@
-import { useDeferredValue, useState } from 'react'
+import { useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { Search } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import type { AuditEntry } from '@/lib/types'
 import { ago } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -44,7 +45,7 @@ function AuditPage() {
   const [days, setDays] = useState('7')
   const [actorId, setActorId] = useState('')
   const [text, setText] = useState('')
-  const search = useDeferredValue(text.trim())
+  const search = useDebounced(text.trim())
   const actorFilter = /^\d{17,20}$/.test(actorId.trim()) ? actorId.trim() : ''
 
   const summary = useQuery({
@@ -55,15 +56,16 @@ function AuditPage() {
   const query = useInfiniteQuery({
     queryKey: ['audit', category, source, days, actorFilter, search],
     initialPageParam: undefined as number | undefined,
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const params = new URLSearchParams({ limit: String(PAGE), from: String(Date.now() - Number(days) * 86_400_000) })
       if (category !== 'all') params.set('action', category)
       if (source !== 'all') params.set('source', source)
       if (actorFilter) params.set('actorId', actorFilter)
       if (search) params.set('search', search)
       if (pageParam) params.set('before', String(pageParam))
-      return api<AuditEntry[]>(`/audit?${params}`)
+      return api<AuditEntry[]>(`/audit?${params}`, { signal })
     },
+    placeholderData: (prev) => prev,
     getNextPageParam: (last) => (last.length === PAGE ? last.at(-1)?.id : undefined),
   })
   const entries = query.data?.pages.flat() ?? []
@@ -136,7 +138,7 @@ function AuditPage() {
           </div>
         }
       >
-        <AuditList entries={entries} />
+        <div className={cn('transition-opacity', query.isPlaceholderData && 'opacity-60')}><AuditList entries={entries} /></div>
         {query.hasNextPage && (
           <div className='border-t p-3 text-center'>
             <Button variant='outline' size='sm' onClick={() => query.fetchNextPage()} disabled={query.isFetchingNextPage}>

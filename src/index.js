@@ -71,6 +71,7 @@ run(async () => {
 
 	const timers = [...startTasks({ core, every }), ...startUpdateCheck({ config, versions, logger })];
 	onShutdown(() => timers.forEach(clearInterval));
+	core.network.activeIds().then(ids => bot.executor.loadMembers(ids)).catch(error => logger.warn('Member lists not loaded:', error.message));
 
 	ipc.send({ type: 'ready', version: `v${pkg.version}`, schemaVersion: await schemaVersion(db) });
 	logger.success(`Ready. Panel: ${config.WEB_PUBLIC_URL}`);

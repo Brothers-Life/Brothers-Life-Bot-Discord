@@ -1,9 +1,10 @@
-import { useDeferredValue, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, Bot, Crown, Gem, Headphones, Plus, Search, Sparkles, Timer, Users, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, errorMessage } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import type { PersonProfile, Role } from '@/lib/types'
 import { dateTime, userName } from '@/lib/format'
 import { useMe } from '@/hooks/use-me'
@@ -50,20 +51,20 @@ type DirectoryPage = { guilds: { id: string; name: string }[]; items: DirectoryM
 
 function Directory({ onOpen }: { onOpen: (userId: string) => void }) {
   const [text, setText] = useState('')
-  const q = useDeferredValue(text.trim())
+  const q = useDebounced(text.trim())
   const [guildId, setGuildId] = useState('all')
   const [bots, setBots] = useState(false)
   const [filter, setFilter] = useState('all')
   const query = useInfiniteQuery({
     queryKey: ['people-directory', q, guildId, bots, filter],
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => {
+    queryFn: ({ pageParam, signal }) => {
       const params = new URLSearchParams({ offset: String(pageParam), limit: '50' })
       if (q) params.set('q', q)
       if (guildId !== 'all') params.set('guildId', guildId)
       if (bots) params.set('bots', 'true')
       if (filter !== 'all') params.set('filter', filter)
-      return api<DirectoryPage>(`/people?${params}`)
+      return api<DirectoryPage>(`/people?${params}`, { signal })
     },
     getNextPageParam: (last) => last.nextOffset ?? undefined,
     placeholderData: keepPreviousData,

@@ -1,7 +1,8 @@
-import { useDeferredValue, useState } from 'react'
+import { useState } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { ScrollText } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import { cn } from '@/lib/utils'
 import { dateTime } from '@/lib/format'
 import { EmptyState, Pill, Section } from '@/components/app/ui'
@@ -14,13 +15,14 @@ import type { GameLog, LogSource } from './types'
 export function GameLogs() {
   const [text, setText] = useState('')
   const [source, setSource] = useState('')
-  const q = useDeferredValue(text.trim())
+  const q = useDebounced(text.trim())
   const sources = useQuery({ queryKey: ['fivem-log-sources'], queryFn: () => api<LogSource[]>('/fivem-data/log-sources'), staleTime: 60_000 })
   const label = (key: string) => sources.data?.find((s) => s.key === key)?.label ?? key
   const logs = useInfiniteQuery({
     queryKey: ['fivem-game-logs', source, q],
     initialPageParam: 0,
-    queryFn: ({ pageParam }) => api<GameLog[]>(`/fivem-data/logs?source=${source}&q=${encodeURIComponent(q)}${pageParam ? `&before=${pageParam}` : ''}`),
+    queryFn: ({ pageParam, signal }) => api<GameLog[]>(`/fivem-data/logs?source=${source}&q=${encodeURIComponent(q)}${pageParam ? `&before=${pageParam}` : ''}`, { signal }),
+    placeholderData: (prev) => prev,
     getNextPageParam: (last) => (last.length === 100 ? last.at(-1)?.at ?? undefined : undefined),
   })
   const rows = logs.data?.pages.flat() ?? []

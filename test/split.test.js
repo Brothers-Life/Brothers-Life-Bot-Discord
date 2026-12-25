@@ -82,6 +82,19 @@ test('the services living in the bot run there, with the panel user as actor and
 	await close();
 });
 
+test('members are searched by the bot: the API makes one call, not one per server', async () => {
+	const { executor, botCore, apiCore, owner, close } = await setup();
+	await botCore.network.activate(owner, OTHER);
+	executor.guildMembers.set(MAIN, [{ id: ALICE, username: 'alice' }]);
+	executor.guildMembers.set(OTHER, [{ id: ALICE, username: 'alice', nickname: 'Chef' }]);
+	apiCore.executor.listMembers = () => assert.fail('no member list travels to the API');
+	const [found] = await apiCore.members.search('che');
+	assert.deepEqual([found.id, found.guilds], [ALICE, ['Main', 'Other']]);
+	assert.equal((await apiCore.members.directory({ q: 'ali' })).total, 1);
+	assert.equal((await apiCore.members.lookup(ALICE)).guilds.length, 2);
+	await close();
+});
+
 test('live events of the bot reach the panel subscribers of the API', async () => {
 	const { botCore, apiCore, owner, close } = await setup();
 	const events = [];

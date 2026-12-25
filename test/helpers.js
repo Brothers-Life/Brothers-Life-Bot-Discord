@@ -80,13 +80,6 @@ export function createFakeExecutor() {
 		async listMembers(guildId) {
 			return (this.guildMembers.get(guildId) ?? []).map(m => ({ avatar: null, globalName: null, nickname: null, bot: false, joinedAt: 0, ...m }));
 		},
-		async searchMembers(guildId, query, limit) {
-			const q = query.toLowerCase();
-			return (this.guildMembers.get(guildId) ?? [])
-				.filter(m => [m.username, m.globalName, m.nickname].some(n => n?.toLowerCase().startsWith(q)))
-				.slice(0, limit)
-				.map(m => ({ avatar: null, globalName: null, nickname: null, ...m }));
-		},
 		async getMemberInfo(guildId, userId) {
 			const roles = memberRoles.get(`${guildId}:${userId}`);
 			if (!roles) return null;

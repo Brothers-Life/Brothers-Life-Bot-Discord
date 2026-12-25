@@ -77,6 +77,8 @@ export type LogsView = {
   logs: { ts: string; channel: string | null; level: string | null; line: string }[]
   chat: { ts: string; player_name: string | null; citizenid: string | null; subtype: string; message: string | null }[]
   volume: { t: string; level: string; n: N }[]
+  // Days really read when the search ran out of time, null otherwise
+  covered: number | null
 }
 
 export type Admin = {
@@ -99,6 +101,8 @@ export type SearchView = {
   logs: LogsView['logs']
   chat: LogsView['chat']
   events: { ts: string; type: string; subtype: string | null; citizenid: string | null; player_name: string | null; data: unknown }[]
+  // Days really read when the time ran out, null when the whole period was
+  covered: { logs: number | null; chat: number | null; events: number | null }
 }
 
 export type ScriptsView = {

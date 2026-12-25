@@ -7,6 +7,7 @@ import { createPrincipal } from '../../src/core/permissions.js';
 import { ForbiddenError, ValidationError } from '../../src/core/errors.js';
 import { createTelemetry, tokenFromHeader, parsePerf } from '../../src/core/telemetry/index.js';
 import { scrub, isSensitiveKey } from '../../src/core/telemetry/privacy.js';
+import { JOURNAL } from '../../src/core/telemetry/searchIndexes.js';
 import { registerTelemetryIngestRoutes } from '../../src/web/routes/telemetry.js';
 
 const LICENSE = 'license:0123456789abcdef0123456789abcdef01234567';
@@ -250,6 +251,39 @@ test('a realistic batch fills every table; sessions join the character; identifi
 	assert.ok(results.perf.recommendations.some(r => r.title.includes('Intérieur')));
 	assert.equal(results.alerts.alerts[0].kind, 'anticheat');
 	assert.equal(results.alerts.config.moneyJump, 1_000_000);
+});
+
+test('search: parts on their own, quotes, looped invoices left out, same answers with the indexes', async () => {
+	const { db, telemetry, calls } = await setup();
+	await telemetry.ingestBatch(realisticBatch());
+	const add = (subtype, data, ts) => db.raw('INSERT INTO tel_events (ts, type, subtype, data) VALUES ($1, \'game_log\', $2, $3)', [ts, subtype, JSON.stringify(data)]);
+	const recent = new Date(ago(60 * 24 * 3));
+	await add('job_safe_log', { item: 'Le "gros" coffre' }, recent);
+	await add('sky_phone_billing_invoices', { title: 'Réparation' }, '2026-12-01T10:00:00Z');
+	const check = async () => {
+		const players = await telemetry.search(admin, { q: 'Jean', part: 'players' });
+		assert.deepEqual([players.players.length, players.events.length, players.logs.length], [1, 0, 0]);
+		assert.equal((await telemetry.search(admin, { q: '"gros"', part: 'events' })).events.length, 1);
+		assert.equal((await telemetry.search(admin, { q: '"gros"', part: 'events', days: 1 })).events.length, 0);
+		assert.equal((await telemetry.search(admin, { q: 'Réparation', days: 90 })).events.length, 0);
+		const console_ = await telemetry.search(admin, { q: 'bl_shops', part: 'console' });
+		assert.deepEqual([console_.logs.length, console_.players.length, console_.covered], [1, 0, { logs: null, chat: null, events: null }]);
+		assert.equal((await telemetry.logs(admin, { q: 'hitch', level: 'warn' })).logs.length, 1);
+		assert.equal((await telemetry.logs(admin, { q: 'hitch', level: 'error' })).logs.length, 0);
+	};
+	await check();
+	const built = await telemetry.searchIndexTick();
+	assert.equal(built.length, 5, calls.warnings.join('\n'));
+	assert.deepEqual(await telemetry.searchIndexTick(), [], 'built once');
+	await check();
+	// The planner may use them: the conditions of the queries are the ones of the indexes
+	const plan = await db.transaction(async () => {
+		await db.raw('SET LOCAL enable_seqscan = off');
+		await db.raw('SET LOCAL enable_indexscan = off');
+		return (await db.raw(`EXPLAIN SELECT 1 FROM tel_events WHERE ${JOURNAL} AND (data::text ILIKE '%coffre%' OR player_name ILIKE '%coffre%' OR citizenid ILIKE '%coffre%')`)).rows.map(r => r['QUERY PLAN']).join('\n');
+	})();
+	assert.match(plan, /idx_tel_events_text/);
+	assert.deepEqual(calls.warnings, []);
 });
 
 test('permissions: each view checks its permission; search hides console and chat without telemetry.logs', async () => {

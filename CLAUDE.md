@@ -84,6 +84,13 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 - Le bot se déploie depuis la branche `bot`, avancée par la CI (`deploy-bot`) seulement si quelque chose qui le concerne a changé. Ne pas pousser dessus à la main.
 - Archives hors de la base : `src/core/telemetry/vault.js` (service média, `ARCHIVE_BASE_URL` + `ARCHIVE_KEY` sur le bot, fichiers chiffrés, clé dans `settings` `telemetry.archiveKey` : sans elle les archives sont perdues). Événements du jeu archivés plus tôt quand la base se remplit (`EVENTS_PRESSURE`).
 
+### Recherches et affichage du panel
+- **Le disque de la base est lent** (mesuré le 2026-12-25 : environ 4 ms par page lue). Ce qui compte est le nombre de pages lues : une recherche doit passer par un index, jamais par un parcours de `tel_events` ou `tel_server_logs`. Pas d’`EXPLAIN ANALYZE` ni de comptage large en prod (la requête continue après le délai de l’outil).
+- **Membres** : `members` est un service du bot (`BOT_SERVICES`) ; recherche, annuaire et fiche lisent les listes de membres en mémoire (`executor.listMembers`, chargées par `loadMembers` au démarrage), sans appel à Discord. Sans accents ni majuscules, lettres fantaisie comprises (`searchable`).
+- **Journaux du jeu** : index dans `src/core/telemetry/searchIndexes.js`, créés en arrière-plan par le bot (`searchIndexTick`, `CREATE INDEX CONCURRENTLY`, extension `pg_trgm`), pas par une migration. Une requête doit reprendre **le texte exact** de `JOURNAL` pour qu’ils servent. `newest()` lit 1, 7, 30 puis 90 jours et s’arrête dès qu’il a assez de lignes ; temps limité à 12 s, `covered` = jours vraiment lus (`PartialSearch` dans le panel).
+- Panel : `useDebounced` (`web/src/hooks/use-debounced.ts`) pour tout champ qui interroge le serveur (pas `useDeferredValue`, qui envoie une requête par touche), `signal` passé à `api()`, `placeholderData: (prev) => prev`.
+- Aucune requête SQL qui dure (attente de verrou comprise) : elle empêche VACUUM de nettoyer toute la base.
+
 ### Suggestions et bugs (`src/core/feedback.js`, page `/feedback`)
 - `config.panelAtBottom` (vrai par défaut) : le panneau est reposté sous chaque nouveau message de son salon (`feedback.onMessage`, événement `feedbackMessage.js`, 2 s de délai). Les panneaux, messages collants et autres bots sont ignorés, sinon ils se répondraient en boucle.
 - `config.lockChannel` (vrai par défaut, sauf boîte staff) : écriture et création de fils fermées à @everyone dans le salon de publication, fils ouverts (`executor.lockFeedbackChannel`). Fait par `tick()` dans le bot ; permissions d’avant (ou erreur) gardées dans `settings` `feedback.lock:<salon>` et rendues quand plus aucune boîte ne le demande.

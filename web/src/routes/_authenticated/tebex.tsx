@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Link2, Plus, RefreshCw, Save, ShoppingCart, Trash2, Undo2, Unlink, Wallet, Wand2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import type { Channel } from '@/lib/types'
 import { ago, dateTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -120,10 +121,11 @@ function Purchases({ data, manage }: { data: Data; manage: boolean }) {
   const [search, setSearch] = useState('')
   const [before, setBefore] = useState<number[]>([])
   const cursor = before.at(-1) ?? null
-  const q = search.trim()
+  const q = useDebounced(search.trim())
   const list = useQuery({
     queryKey: ['tebex-payments', filter, q, cursor],
-    queryFn: () => api<Payment[]>(`/tebex/payments?${new URLSearchParams({ filter, ...(q ? { q } : {}), ...(cursor ? { before: String(cursor) } : {}) })}`),
+    queryFn: ({ signal }) => api<Payment[]>(`/tebex/payments?${new URLSearchParams({ filter, ...(q ? { q } : {}), ...(cursor ? { before: String(cursor) } : {}) })}`, { signal }),
+    placeholderData: (prev) => prev,
   })
   const [linking, setLinking] = useState<Payment | null>(null)
   const refresh = () => { qc.invalidateQueries({ queryKey: ['tebex-payments'] }); qc.invalidateQueries({ queryKey: ['tebex'] }) }

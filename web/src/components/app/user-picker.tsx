@@ -1,7 +1,8 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Search, X } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import { cn } from '@/lib/utils'
 import { UserAvatar } from '@/components/app/ui'
 import { Input } from '@/components/ui/input'
@@ -19,15 +20,6 @@ const ID = /^\d{17,20}$/
 
 function displayName(u: PickedUser) {
   return u.nickname || u.globalName || u.username
-}
-
-function useDebounced<T>(value: T, ms = 300) {
-  const [debounced, setDebounced] = useState(value)
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(value), ms)
-    return () => clearTimeout(timer)
-  }, [value, ms])
-  return debounced
 }
 
 // Member field: type a name (or paste an ID), pick from the suggestions of every network server
@@ -56,7 +48,8 @@ export function UserPicker({
 
   const search = useQuery({
     queryKey: ['people-search', query],
-    queryFn: () => api<PickedUser[]>(`/people/search?q=${encodeURIComponent(query)}`),
+    queryFn: ({ signal }) => api<PickedUser[]>(`/people/search?q=${encodeURIComponent(query)}`, { signal }),
+    placeholderData: (prev) => prev,
     enabled: open && (query.length >= 2 || ID.test(query)),
     staleTime: 30_000,
   })
@@ -125,7 +118,8 @@ export function UserPicker({
           if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => Math.min(a + 1, results.length - 1)) }
           if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)) }
           if (e.key === 'Escape') setOpen(false)
-          if (e.key === 'Enter' && open && results[active]) { e.preventDefault(); choose(results[active]) }
+          // Never someone found for the text typed before
+          if (e.key === 'Enter' && open && results[active] && !search.isPlaceholderData && query === text.trim()) { e.preventDefault(); choose(results[active]) }
         }}
       />
       {open && query.length >= 2 && (

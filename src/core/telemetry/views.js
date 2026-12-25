@@ -1,12 +1,10 @@
 import { ValidationError } from '../errors.js';
 import { clampInt } from './util.js';
 import { isSensitiveKey } from './privacy.js';
+import { JOURNAL, NOISE } from './searchIndexes.js';
 
 // Read views of the telemetry, port of the `api` object of bl-panel-api/server.js and of features.js.
 // Each view takes plain parameters and returns rows as PostgreSQL gives them (the service scrubs them).
-
-// Events left out of the journals (snapshots, and the kinds shown from their own tables)
-const NOISE = '(\'player_snapshot\',\'vehicle_snapshot\',\'economy_snapshot\',\'db_snapshot\',\'death\',\'purchase\',\'session_start\',\'session_end\')';
 
 // Tables of the game that log staff actions (followed by bl_telemetry/live.lua)
 const STAFF_TABLES = ['admindash_audit_log', 'admindash_sanctions', 'admindash_role_actions', 'admindash_staff_sessions',
@@ -57,7 +55,30 @@ function withoutSensitiveColumns(snapshot) {
 	return { ...snapshot, columns: keep.map(i => columns[i]), rows: rows.map(r => (Array.isArray(r) ? keep.map(i => r[i]) : r)) };
 }
 
-export function createViews({ q, getConfig, timezone, now }) {
+// A text search reads the last day first, then further back only while it lacks rows: the newest come first anyway
+const SEARCH_WINDOWS = [1, 7, 30, 90];
+const SEARCH_MS = 12_000;
+const ALL_DAYS = 3650;
+
+// timed(sql, values, ms): like q, giving { rows, timedOut } when the query was cut
+export function createViews({ q, timed = q, getConfig, timezone, now }) {
+	// run(days) gives { text, values }. covered: null when the whole period was read (or enough rows found), else the
+	// number of days read before the time ran out
+	async function newest(days, limit, run) {
+		const until = Date.now() + SEARCH_MS;
+		let rows = [];
+		let covered = 0;
+		for (const window of [...SEARCH_WINDOWS.filter(w => w < days), days]) {
+			const { text, values } = run(window);
+			const result = await timed(text, values, Math.max(500, until - Date.now()));
+			if (result.timedOut) return { rows, covered };
+			rows = result.rows;
+			covered = window;
+			if (rows.length >= limit) break;
+		}
+		return { rows, covered: null };
+	}
+
 	const pick = (d, keys) => {
 		for (const k of keys) {
 			const v = d?.[k];
@@ -192,22 +213,18 @@ export function createViews({ q, getConfig, timezone, now }) {
 	async function logs({ q: term, level: lvl } = {}) {
 		const s = String(term ?? '').slice(0, 100);
 		const level = String(lvl ?? '').slice(0, 10);
-		const args = [];
-		const cond = [];
-		if (s) {
-			args.push(like(s));
-			cond.push(`line ILIKE $${args.length}`);
-		}
-		if (level) {
-			args.push(level);
-			cond.push(`level = $${args.length}`);
-		}
+		const lines = s
+			? newest(ALL_DAYS, 400, days => ({
+				text: `SELECT ts, channel, level, line FROM tel_server_logs WHERE ts > now() - make_interval(days => $2) AND line ILIKE $1${level ? ' AND level = $3' : ''} ORDER BY ts DESC LIMIT 400`,
+				values: [like(s), days, ...(level ? [level] : [])],
+			}))
+			: q(`SELECT ts, channel, level, line FROM tel_server_logs ${level ? 'WHERE level = $1' : ''} ORDER BY ts DESC LIMIT 400`, level ? [level] : []);
 		const [rows, chat, volume] = await Promise.all([
-			q(`SELECT ts, channel, level, line FROM tel_server_logs ${cond.length ? 'WHERE ' + cond.join(' AND ') : ''} ORDER BY ts DESC LIMIT 400`, args),
+			lines,
 			q('SELECT ts, player_name, citizenid, subtype, data->>\'message\' AS message FROM tel_events WHERE subtype IN (\'chat\',\'command\') ORDER BY ts DESC LIMIT 150'),
 			q('SELECT date_trunc(\'minute\', ts) AS t, COALESCE(level,\'info\') AS level, COUNT(*) AS n FROM tel_server_logs WHERE ts > now() - interval \'6 hours\' GROUP BY 1,2 ORDER BY 1'),
 		]);
-		return { logs: rows.rows, chat: chat.rows, volume: volume.rows };
+		return { logs: rows.rows, chat: chat.rows, volume: volume.rows, covered: rows.covered ?? null };
 	}
 	async function admin() {
 		const [actions, connections, explosions, deathsByHour] = await Promise.all([
@@ -322,18 +339,19 @@ export function createViews({ q, getConfig, timezone, now }) {
 		const cid = cidOf(id);
 		const before = until ? dateOf(until) : new Date(now() + 60e3);
 		const limit = clampInt(max, 200, 20, 500);
-		const r = await q(`
-			SELECT ts, kind, data FROM (
-				SELECT start_ts AS ts, 'session_start' AS kind, '{}'::jsonb AS data FROM tel_sessions WHERE citizenid = $1
-				UNION ALL SELECT end_ts, 'session_end', jsonb_build_object('reason', drop_reason, 'minutes', ROUND(duration_min::numeric)) FROM tel_sessions WHERE citizenid = $1 AND end_ts IS NOT NULL
-				UNION ALL SELECT ts, 'death', jsonb_build_object('cause', cause, 'killer', killer_name, 'killer_cid', killer_cid, 'weapon', weapon, 'x', x, 'y', y, 'screenshot_url', screenshot_url) FROM tel_deaths WHERE citizenid = $1
-				UNION ALL SELECT ts, 'kill', jsonb_build_object('victim', player_name, 'victim_cid', citizenid, 'weapon', weapon) FROM tel_deaths WHERE killer_cid = $1
-				UNION ALL SELECT ts, 'purchase', jsonb_build_object('shop', shop, 'article', COALESCE(label, item), 'qty', qty, 'total', total) FROM tel_purchases WHERE citizenid = $1
-				UNION ALL SELECT ts, 'bank_flow', data FROM tel_events WHERE subtype = 'bank_flow' AND (data->>'from_cid' = $1 OR data->>'to_cid' = $1)
-				UNION ALL SELECT ts, COALESCE(subtype, type), data FROM tel_events
-					WHERE citizenid = $1 AND type NOT IN ${NOISE} AND COALESCE(subtype, '') <> 'bank_flow'
-				UNION ALL SELECT ts, 'alert', jsonb_build_object('title', title, 'kind', kind, 'severity', severity, 'count', count) FROM tel_alerts WHERE citizenid = $1
-			) t WHERE ts IS NOT NULL AND ts < $2 ORDER BY ts DESC LIMIT $3`, [cid, before, limit]);
+		// Each source is cut to its newest rows by its own index before the merge: a player has thousands of them
+		const part = (table, kind, data, where, at = 'ts') => `(SELECT ${at} AS ts, ${kind} AS kind, ${data} AS data FROM ${table} WHERE ${where} AND ${at} < $2 ORDER BY ${at} DESC LIMIT $3)`;
+		const r = await q(`SELECT ts, kind, data FROM (${[
+			part('tel_sessions', '\'session_start\'', '\'{}\'::jsonb', 'citizenid = $1', 'start_ts'),
+			part('tel_sessions', '\'session_end\'', 'jsonb_build_object(\'reason\', drop_reason, \'minutes\', ROUND(duration_min::numeric))', 'citizenid = $1', 'end_ts'),
+			part('tel_deaths', '\'death\'', 'jsonb_build_object(\'cause\', cause, \'killer\', killer_name, \'killer_cid\', killer_cid, \'weapon\', weapon, \'x\', x, \'y\', y, \'screenshot_url\', screenshot_url)', 'citizenid = $1'),
+			part('tel_deaths', '\'kill\'', 'jsonb_build_object(\'victim\', player_name, \'victim_cid\', citizenid, \'weapon\', weapon)', 'killer_cid = $1'),
+			part('tel_purchases', '\'purchase\'', 'jsonb_build_object(\'shop\', shop, \'article\', COALESCE(label, item), \'qty\', qty, \'total\', total)', 'citizenid = $1'),
+			part('tel_events', '\'bank_flow\'', 'data', 'subtype = \'bank_flow\' AND data->>\'from_cid\' = $1'),
+			part('tel_events', '\'bank_flow\'', 'data', 'subtype = \'bank_flow\' AND data->>\'to_cid\' = $1 AND data->>\'from_cid\' IS DISTINCT FROM $1'),
+			part('tel_events', 'COALESCE(subtype, type)', 'data', `citizenid = $1 AND ${JOURNAL} AND COALESCE(subtype, '') <> 'bank_flow'`),
+			part('tel_alerts', '\'alert\'', 'jsonb_build_object(\'title\', title, \'kind\', kind, \'severity\', severity, \'count\', count)', 'citizenid = $1'),
+		].join(' UNION ALL ')}) t ORDER BY ts DESC LIMIT $3`, [cid, before, limit]);
 		return { cid, items: r.rows };
 	}
 
@@ -354,27 +372,46 @@ export function createViews({ q, getConfig, timezone, now }) {
 		return { cid, known: !!mine, players: [...out.values()] };
 	}
 
-	// withLogs: false leaves out the console and the chat (people without telemetry.logs)
-	async function search({ q: query, days: period, withLogs = true } = {}) {
+	// withLogs: false leaves out the console and the chat (people without telemetry.logs).
+	// part: 'players', 'events' or 'console' (console and chat) for that part alone, so that the panel shows the players
+	// at once; everything without it. covered: days really read by the parts that ran out of time.
+	async function search({ q: query, days: period, part = null, withLogs = true } = {}) {
 		const term = String(query ?? '').trim().slice(0, 100);
 		if (term.length < 2) throw new ValidationError('Tape au moins 2 caractères pour chercher.');
 		const days = clampInt(period, 7, 1, 90);
 		const pattern = like(term);
-		const none = { rows: [] };
+		// In the text of a JSON value, quotes and backslashes are escaped
+		const jsonPattern = like(JSON.stringify(term).slice(1, -1));
+		const none = { rows: [], covered: null };
+		const wants = name => !part || part === name;
 		const [found, logLines, chatLines, events] = await Promise.all([
-			q(`SELECT t.*, ${(await roster()).known ? `NOT ${stillThere('t')}` : 'NULL::boolean'} AS deleted FROM (
+			wants('players') ? q(`SELECT t.*, ${(await roster()).known ? `NOT ${stillThere('t')}` : 'NULL::boolean'} AS deleted FROM (
 					SELECT citizenid, name, job, gang, online, ts FROM tel_player_latest
-					WHERE name ILIKE $1 OR citizenid ILIKE $1 ORDER BY citizenid LIMIT 30) t`, [pattern]),
-			withLogs ? q('SELECT ts, channel, level, line FROM tel_server_logs WHERE ts > now() - make_interval(days => $2) AND line ILIKE $1 ORDER BY ts DESC LIMIT 150', [pattern, days]) : none,
-			withLogs ? q(`SELECT ts, citizenid, player_name, subtype, data->>'message' AS message FROM tel_events
-				 WHERE subtype IN ('chat', 'command') AND ts > now() - make_interval(days => $2) AND (data->>'message' ILIKE $1 OR player_name ILIKE $1)
-				 ORDER BY ts DESC LIMIT 100`, [pattern, days]) : none,
-			q(`SELECT ts, type, subtype, citizenid, player_name, data FROM tel_events
-				 WHERE ts > now() - make_interval(days => $2) AND type NOT IN ${NOISE} AND COALESCE(subtype, '') NOT IN ('chat', 'command')
-					 AND (data::text ILIKE $1 OR player_name ILIKE $1 OR citizenid ILIKE $1)
-				 ORDER BY ts DESC LIMIT 150`, [pattern, days]),
+					WHERE name ILIKE $1 OR citizenid ILIKE $1 ORDER BY citizenid LIMIT 30) t`, [pattern]) : none,
+			withLogs && wants('console') ? newest(days, 150, window => ({
+				text: 'SELECT ts, channel, level, line FROM tel_server_logs WHERE ts > now() - make_interval(days => $2) AND line ILIKE $1 ORDER BY ts DESC LIMIT 150',
+				values: [pattern, window],
+			})) : none,
+			// The first condition is the one the index answers, the second keeps the text of the message only
+			withLogs && wants('console') ? newest(days, 100, window => ({
+				text: `SELECT ts, citizenid, player_name, subtype, data->>'message' AS message FROM tel_events
+				 WHERE ${JOURNAL} AND subtype IN ('chat', 'command') AND ts > now() - make_interval(days => $2)
+					 AND (data::text ILIKE $3 OR player_name ILIKE $1) AND (data->>'message' ILIKE $1 OR player_name ILIKE $1)
+				 ORDER BY ts DESC LIMIT 100`,
+				values: [pattern, window, jsonPattern],
+			})) : none,
+			wants('events') ? newest(days, 150, window => ({
+				text: `SELECT ts, type, subtype, citizenid, player_name, data FROM tel_events
+				 WHERE ${JOURNAL} AND ts > now() - make_interval(days => $2) AND COALESCE(subtype, '') NOT IN ('chat', 'command')
+					 AND (data::text ILIKE $3 OR player_name ILIKE $1 OR citizenid ILIKE $1)
+				 ORDER BY ts DESC LIMIT 150`,
+				values: [pattern, window, jsonPattern],
+			})) : none,
 		]);
-		return { q: term, days, players: found.rows, logs: logLines.rows, chat: chatLines.rows, events: events.rows };
+		return {
+			q: term, days, players: found.rows, logs: logLines.rows, chat: chatLines.rows, events: events.rows,
+			covered: { logs: logLines.covered, chat: chatLines.covered, events: events.covered },
+		};
 	}
 
 	async function trace({ cid: id, ts, min } = {}) {

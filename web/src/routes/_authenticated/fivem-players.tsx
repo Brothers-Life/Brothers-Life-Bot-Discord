@@ -1,10 +1,11 @@
-import { useDeferredValue, useState } from 'react'
+import { useState } from 'react'
 import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity, ArrowLeft, Backpack, Banknote, Briefcase, ChartNoAxesCombined, Link2, Car, Clock, Database, Gamepad2, Gavel, HeartPulse, IdCard, Search, Settings, ShieldCheck, Siren, Wallet, Users,
 } from 'lucide-react'
 import { api, errorMessage } from '@/lib/api'
+import { useDebounced } from '@/hooks/use-debounced'
 import { cn } from '@/lib/utils'
 import { ago, dateTime } from '@/lib/format'
 import { useMe } from '@/hooks/use-me'
@@ -121,8 +122,8 @@ function Directory({ tab, onTab, onOpen }: { tab: Tab; onTab: (tab: Tab) => void
 
 function Players({ onOpen, top }: { onOpen: (userId: number) => void; top: Overview['topPlaytime'] }) {
   const [text, setText] = useState('')
-  const q = useDeferredValue(text.trim())
-  const players = useQuery({ queryKey: ['fivem-players', q], queryFn: () => api<Summary[]>(`/fivem-data/players?q=${encodeURIComponent(q)}`), retry: false, placeholderData: (prev) => prev })
+  const q = useDebounced(text.trim())
+  const players = useQuery({ queryKey: ['fivem-players', q], queryFn: ({ signal }) => api<Summary[]>(`/fivem-data/players?q=${encodeURIComponent(q)}`, { signal }), retry: false, placeholderData: (prev) => prev })
   return (
     <div className='grid grid-cols-[minmax(0,1fr)] gap-6 xl:grid-cols-[minmax(0,1fr)_18rem]'>
       <Section

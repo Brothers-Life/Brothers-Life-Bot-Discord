@@ -2,10 +2,39 @@ import { ForbiddenError, ValidationError } from './errors.js';
 import { snowflakeTime } from './memberInsights.js';
 
 const NEW_ACCOUNT_MS = 30 * 86_400_000;
+const byName = new Intl.Collator('fr');
+
+// Text compared by the searches: no capitals, no accents, fancy letters (𝓟𝓮𝓭𝓻𝓸) back to plain ones
+const searchable = value => String(value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+
+// 0: the exact name, 1: a name starting with the text, 2: the text somewhere in a name, 3: no match
+function matchScore(member, wanted) {
+	if (!wanted) return 3;
+	let best = 3;
+	for (const value of [member.username, member.globalName, member.nickname]) {
+		if (!value) continue;
+		const at = searchable(value).indexOf(wanted);
+		if (at < 0) continue;
+		best = Math.min(best, at > 0 ? 2 : searchable(value).length === wanted.length ? 0 : 1);
+	}
+	return best;
+}
+
+// What the panel gets: the score only served to sort
+function withoutScore(entry) {
+	const person = { ...entry };
+	delete person.score;
+	return person;
+}
 
 // Looking up and editing members across the network (roles, nickname)
 export function createMembers({ db, network, ranks, sanctions, audit, executor }) {
 	const linkedRoles = db.prepare('SELECT DISTINCT role_id FROM rank_roles WHERE guild_id = ?');
+	const allLinkedRoles = db.prepare('SELECT DISTINCT guild_id, role_id FROM rank_roles');
+
+	const activeGuilds = async () => (await network.list()).filter(g => g.status === 'active' && g.botPresent);
+	// [server, members] of each server, from the memory of the bot (this service runs there, see BOT_SERVICES)
+	const memberLists = guilds => Promise.all(guilds.map(g => executor.listMembers(g.id).then(list => [g, list]).catch(() => [g, []])));
 
 	async function checkTarget(actor, guildId, userId, permission = 'members.manage') {
 		if (!actor.can(permission)) throw new ForbiddenError(`Permission manquante : ${permission}`);
@@ -46,7 +75,7 @@ export function createMembers({ db, network, ranks, sanctions, audit, executor }
 		assertCanEdit: checkTarget,
 		assertGivableRole: checkRole,
 
-		// By Discord ID, or by the beginning of a username / display name / nickname on any network server
+		// By Discord ID, or by a part of a username / display name / nickname on any network server
 		async search(query, limit = 10) {
 			const text = String(query ?? '').trim().replace(/^@/, '');
 			if (!text) return [];
@@ -56,39 +85,37 @@ export function createMembers({ db, network, ranks, sanctions, audit, executor }
 			}
 			if (text.length < 2) return [];
 
-			const guilds = (await network.list()).filter(g => g.status === 'active' && g.botPresent);
+			const wanted = searchable(text);
 			const found = new Map();
-			const results = await Promise.all(guilds.map(g => executor.searchMembers(g.id, text, limit).then(list => [g, list]).catch(() => [g, []])));
-			for (const [guild, list] of results) {
-				for (const member of list) {
-					const entry = found.get(member.id) ?? { ...member, guilds: [] };
+			for (const [guild, list] of await memberLists(await activeGuilds())) {
+				for (const m of list) {
+					const entry = found.get(m.id) ?? { id: m.id, username: m.username, globalName: m.globalName, nickname: null, avatar: m.avatar, guilds: [], score: 3 };
+					entry.nickname ??= m.nickname;
 					entry.guilds.push(guild.name);
-					found.set(member.id, entry);
+					entry.score = Math.min(entry.score, matchScore(m, wanted));
+					found.set(m.id, entry);
 				}
 			}
-
-			// Exact names first, then names starting with the text
-			const lower = text.toLowerCase();
-			const score = (m) => {
-				const names = [m.username, m.globalName, m.nickname].filter(Boolean).map(n => n.toLowerCase());
-				if (names.includes(lower)) return 0;
-				if (names.some(n => n.startsWith(lower))) return 1;
-				return 2;
-			};
-			return [...found.values()].sort((a, b) => score(a) - score(b) || a.username.localeCompare(b.username)).slice(0, limit);
+			return [...found.values()]
+				.filter(m => m.score < 3)
+				.sort((a, b) => a.score - b.score || a.username.localeCompare(b.username) || a.id.localeCompare(b.id))
+				.slice(0, limit)
+				.map(withoutScore);
 		},
 
 		// Everyone on the network, one entry per person, sorted by name; `q` matches anywhere in a name or the ID
 		// filter: boosters, voice (in a voice channel now), new (account under 30 days), timedout
 		async directory({ q = '', guildId = null, bots = false, filter = null, offset = 0, limit = 50 } = {}) {
-			const active = (await network.list()).filter(g => g.status === 'active' && g.botPresent);
-			const guilds = active.filter(g => !guildId || g.id === guildId);
-			const lists = await Promise.all(guilds.map(g => executor.listMembers(g.id).then(list => [g, list]).catch(() => [g, []])));
+			const active = await activeGuilds();
+			const lists = await memberLists(active.filter(g => !guildId || g.id === guildId));
+			const text = String(q).trim().replace(/^@/, '');
+			const wanted = searchable(text);
 			const people = new Map();
 			for (const [guild, list] of lists) {
 				for (const member of list) {
 					if (member.bot && !bots) continue;
-					const entry = people.get(member.id) ?? { ...member, accountCreatedAt: snowflakeTime(member.id), guilds: [] };
+					const entry = people.get(member.id) ?? { ...member, accountCreatedAt: snowflakeTime(member.id), guilds: [], score: 3 };
+					if (text) entry.score = Math.min(entry.score, member.id === text ? 0 : matchScore(member, wanted));
 					entry.nickname ??= member.nickname;
 					entry.boosting ||= Boolean(member.boosting);
 					entry.inVoice ||= Boolean(member.inVoice);
@@ -98,35 +125,39 @@ export function createMembers({ db, network, ranks, sanctions, audit, executor }
 					people.set(member.id, entry);
 				}
 			}
-			const text = String(q).trim().replace(/^@/, '').toLowerCase();
 			const nameOf = (m) => (m.nickname || m.globalName || m.username || '').toLowerCase();
 			const all = [...people.values()]
-				.filter(m => !text || m.id === text || [m.username, m.globalName, m.nickname].some(n => n?.toLowerCase().includes(text)))
+				.filter(m => !text || m.score < 3)
 				.filter(m => !filter
 					|| (filter === 'boosters' && m.boosting)
 					|| (filter === 'voice' && m.inVoice)
 					|| (filter === 'timedout' && m.timedOut)
 					|| (filter === 'new' && Date.now() - (m.accountCreatedAt ?? 0) < NEW_ACCOUNT_MS))
-				.sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'fr') || a.id.localeCompare(b.id));
-			const items = all.slice(offset, offset + limit);
+				// Best matches first when searching
+				.sort((a, b) => a.score - b.score || byName.compare(nameOf(a), nameOf(b)) || a.id.localeCompare(b.id));
+			const items = all.slice(offset, offset + limit).map(withoutScore);
 			return { guilds: active.map(g => ({ id: g.id, name: g.name })), items, total: all.length, nextOffset: offset + items.length < all.length ? offset + items.length : null };
 		},
 
 		async lookup(userId) {
-			const user = (await executor.getUserProfile?.(userId)) ?? await executor.getUser(userId);
-			const principal = await ranks.resolve(userId);
-			const guilds = [];
-			for (const guild of (await network.list()).filter(g => g.status === 'active' && g.botPresent)) {
-				const member = await executor.getMemberInfo(guild.id, userId).catch(() => null);
-				const linked = new Set((await linkedRoles.all(guild.id)).map(r => r.role_id));
-				guilds.push({
-					id: guild.id,
-					name: guild.name,
-					isMain: guild.isMain,
-					member: member ? { ...member, roles: member.roles.map(r => ({ ...r, linkedToRank: linked.has(r.id) })) } : null,
-				});
-			}
-			const history = await sanctions.list({ userId, limit: 200 });
+			const active = await activeGuilds();
+			// Everything at once: read server after server, a profile took as long as all of them together
+			const [profile, principal, history, banned, roleRows, infos] = await Promise.all([
+				executor.getUserProfile?.(userId) ?? null,
+				ranks.resolve(userId),
+				sanctions.list({ userId, limit: 200 }),
+				sanctions.isBanned(userId),
+				allLinkedRoles.all(),
+				Promise.all(active.map(g => executor.getMemberInfo(g.id, userId).catch(() => null))),
+			]);
+			const user = profile ?? await executor.getUser(userId);
+			const linked = new Set(roleRows.map(r => `${r.guild_id}:${r.role_id}`));
+			const guilds = active.map((guild, i) => ({
+				id: guild.id,
+				name: guild.name,
+				isMain: guild.isMain,
+				member: infos[i] ? { ...infos[i], roles: infos[i].roles.map(r => ({ ...r, linkedToRank: linked.has(`${guild.id}:${r.id}`) })) } : null,
+			}));
 			return {
 				user,
 				ranks: principal.ranks,
@@ -137,7 +168,7 @@ export function createMembers({ db, network, ranks, sanctions, audit, executor }
 					total: history.length,
 					active: history.filter(s => s.active).map(s => ({ id: s.id, type: s.type, expiresAt: s.expiresAt })),
 					warns: history.filter(s => s.type === 'warn' && !s.revokedAt).length,
-					banned: await sanctions.isBanned(userId),
+					banned,
 				},
 			};
 		},

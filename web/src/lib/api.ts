@@ -14,11 +14,13 @@ export class ApiError extends Error {
 type Options = {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: unknown
+  // Given by React Query: a request no longer wanted (the text changed) is dropped
+  signal?: AbortSignal
 }
 
 // Thin fetch wrapper: same-origin cookie session, CSRF header on mutations,
 // and the server's { error: { code, message } } turned into ApiError.
-export async function api<T>(path: string, { method = 'GET', body }: Options = {}): Promise<T> {
+export async function api<T>(path: string, { method = 'GET', body, signal }: Options = {}): Promise<T> {
   const headers: Record<string, string> = {}
   if (method !== 'GET') headers['X-Requested-With'] = 'panel'
   if (body !== undefined) headers['Content-Type'] = 'application/json'
@@ -28,6 +30,7 @@ export async function api<T>(path: string, { method = 'GET', body }: Options = {
     headers,
     credentials: 'same-origin',
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   })
 
   const text = await res.text()

@@ -16,6 +16,9 @@ test('one active bot: the second waits, takes over on release; handover read onc
 	const waiting = second.acquire().then((r) => { taken = r; });
 	await pause(300);
 	assert.equal(taken, null);
+	// Waiting must not hold a snapshot for hours: nothing could be cleaned in the database meanwhile
+	const { rows } = await db.raw('SELECT query FROM pg_stat_activity WHERE application_name LIKE \'brl-leader:%\' AND datname = current_database() AND state <> \'idle\' AND query LIKE \'%pg_advisory_lock%\'');
+	assert.equal(rows.length, 0);
 	await saveHandover(db, { handled: ['a'], music: [] });
 	await first.release();
 	await waiting;

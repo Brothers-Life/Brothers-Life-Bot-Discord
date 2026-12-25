@@ -9,6 +9,9 @@ const HANDOVER_KEY = 'bot.handover';
 // What the previous bot left is only worth something right after it stopped
 const HANDOVER_MAX_AGE_S = 60;
 const RETRY_MS = 1000;
+// How often a waiting bot asks for the lock. Asked again and again rather than waited for in one query
+// (pg_advisory_lock): a query lasting hours keeps VACUUM from cleaning any table and blocks CREATE INDEX CONCURRENTLY.
+const POLL_MS = 250;
 // A cut network leaves this side believing it still holds the lock: asked regularly, shorter than PostgreSQL's own delay
 const HEARTBEAT_MS = 8000;
 
@@ -102,7 +105,10 @@ export function createLeader({ options, logger = console, onLost = () => undefin
 					if (!await tryLock(c)) {
 						if (!waited) logger.info('Another bot is active: ready to take over.');
 						waited = true;
-						await c.query('SELECT pg_advisory_lock(hashtext($1))', [lock]);
+						for (let ok = false; !ok && !closed;) {
+							await pause(POLL_MS);
+							ok = await tryLock(c);
+						}
 					}
 					if (closed) break;
 					keep(c);
@@ -123,7 +129,7 @@ export function createLeader({ options, logger = console, onLost = () => undefin
 			held = false;
 			const c = client;
 			client = null;
-			// A session still waiting for the lock never answers: cut it
+			// A session that does not answer any more is not waited for
 			await Promise.race([c?.end().catch(() => undefined), pause(1000)]);
 		},
 	};

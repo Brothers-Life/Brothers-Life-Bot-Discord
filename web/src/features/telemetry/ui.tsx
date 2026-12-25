@@ -181,6 +181,16 @@ export function QueryError({ error }: { error: unknown }) {
   )
 }
 
+// A search stopped before the end of its period: what was read, so that "nothing found" is not misread
+export function PartialSearch({ covered }: { covered: number | null | undefined }) {
+  if (covered === null || covered === undefined) return null
+  return (
+    <Notice tone='warning' title='Recherche incomplète'>
+      {covered ? `Trop de données à lire : seuls les résultats ${covered === 1 ? 'des dernières 24 h' : `des ${covered} derniers jours`} sont affichés.` : 'La base a mis trop de temps à répondre.'} Tape un mot plus précis (au moins 3 lettres) ou choisis une période plus courte.
+    </Notice>
+  )
+}
+
 // Death screenshots (sent by the game as links): opened in a dialog
 export function Screenshot({ url, caption, children, className }: { url: string; caption?: string; children?: React.ReactNode; className?: string }) {
   const [open, setOpen] = useState(false)

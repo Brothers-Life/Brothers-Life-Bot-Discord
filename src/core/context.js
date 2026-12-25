@@ -82,6 +82,8 @@ export const BOT_SERVICES = new Set([
 	'music', 'tickets', 'dms', 'templates', 'backups', 'antiraid', 'antinuke', 'automod', 'channelFeatures', 'onboarding',
 	'verification', 'customCommands', 'voiceRooms', 'fivem', 'fivemEvents', 'giveaways', 'polls', 'feeds', 'streams', 'tebex',
 	'moderation', 'channelSchedules', 'meetings',
+	// Searches read the member lists the bot keeps in memory: one call instead of one per server
+	'members',
 ]);
 
 // Wires every core service together. `executor` is the only door to Discord:
