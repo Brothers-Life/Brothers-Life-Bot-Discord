@@ -10,6 +10,8 @@ const json = v => JSON.stringify(v ?? {});
 // and again: 20 invoices became 100 000 events a day)
 const REPEAT_WINDOW_MS = 24 * 3600_000;
 const REPEAT_MAX = 50_000;
+// Sent in a loop with a new date each time: the same content is the same row (it carries its own id)
+export const LOOPED_LOGS = ['sky_phone_billing_invoices'];
 // The same detection of the anticheat (player, reason) again within this time: counted on the first one
 // (its alert keeps the time of each repeat), nothing new is written
 export const ANTICHEAT_GROUP_MS = 10 * 60_000;
@@ -19,7 +21,7 @@ export function createIngest({ q, perf, snapshots, raiseAlert, repeatAlert, now 
 	// true when this exact game log row came in during the last 24 hours (memory of this process only)
 	function repeatedLog(ev, d) {
 		if (ev.type !== 'game_log') return false;
-		const key = createHash('sha1').update(`${ev.subtype ?? ''}\n${ev.citizenid ?? ''}\n${ev.ts ?? ''}\n${json(d)}`).digest('base64');
+		const key = createHash('sha1').update(`${ev.subtype ?? ''}\n${ev.citizenid ?? ''}\n${LOOPED_LOGS.includes(ev.subtype) ? '' : ev.ts ?? ''}\n${json(d)}`).digest('base64');
 		const at = now();
 		if (at - (seenLogs.get(key) ?? -Infinity) < REPEAT_WINDOW_MS) return true;
 		if (seenLogs.size >= REPEAT_MAX) seenLogs.clear();

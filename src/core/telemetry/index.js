@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { definePermission } from '../permissions.js';
 import { ForbiddenError, ValidationError } from '../errors.js';
 import { blockedUrl } from '../netGuard.js';
-import { createIngest } from './ingest.js';
+import { createIngest, LOOPED_LOGS } from './ingest.js';
 import { createPerf } from './perf.js';
 import { createViews } from './views.js';
 import { createSnapshots } from './snapshots.js';
@@ -60,9 +60,10 @@ const PURGE_PAUSE_MS = 250;
 // instead of writing gigabytes of journal at once on a full disk
 const PURGE_MAX_BATCHES = 50;
 // Game log tables bl_telemetry < 1.7.1 sent in a loop, and the removal of their copies
-const LOOPED_LOGS = ['sky_phone_billing_invoices'];
-const DEDUPE_KEY = 'telemetry.dedupe';
-const DEDUPE_STEP = 50_000;
+const DEDUPE_KEY = 'telemetry.dedupe2';
+const DEDUPE_STEP = 20_000;
+// The loop stopped on 2026-12-15: rows received since then are left alone
+const DEDUPE_BEFORE = '2026-12-16T00:00:00Z';
 // Every metric the scraper has ever written (tick_bucket: older readings)
 const PERF_METRICS = ['tick_count', 'tick_sum_sec', 'tick_bucket', 'players_online', 'players_max', 'server_up'];
 
@@ -390,18 +391,20 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 	async function dedupeLoopedLogs({ maxMs = 5 * 60_000 } = {}) {
 		const state = await settings.get(DEDUPE_KEY, {});
 		if (state.done) return 0;
-		const top = Number((await raw('SELECT COALESCE(MAX(id), 0) AS id FROM tel_events')).rows[0].id);
+		const { lo, hi } = (await raw('SELECT COALESCE(MIN(id), 0) AS lo, COALESCE(MAX(id), 0) AS hi FROM tel_events')).rows[0];
+		const top = Number(hi);
 		const seen = new Set(state.seen ?? []);
 		const started = now();
-		let from = Number(state.from ?? 0);
+		let from = Math.max(Number(state.from ?? 0), Number(lo));
 		let removed = 0;
 		while (from <= top && now() - started < maxMs) {
 			const to = from + DEDUPE_STEP;
-			const { rows } = await raw(`SELECT id, subtype, citizenid, (extract(epoch FROM ts) * 1000)::bigint AS t, data::text AS d FROM tel_events
-				WHERE id >= $1 AND id < $2 AND type = 'game_log' AND subtype = ANY($3) ORDER BY id`, [from, to, LOOPED_LOGS]);
+			const { rows } = await raw(`SELECT id, subtype, citizenid, md5(data::text) AS d FROM tel_events
+				WHERE id >= $1 AND id < $2 AND type = 'game_log' AND subtype = ANY($3) AND ts < $4 ORDER BY id`, [from, to, LOOPED_LOGS, DEDUPE_BEFORE]);
 			const copies = [];
 			for (const r of rows) {
-				const key = crypto.createHash('sha1').update(`${r.subtype}\n${r.citizenid ?? ''}\n${r.t}\n${r.d}`).digest('base64');
+				// Not the date: each copy came with its own. The content has the id, the status and the dates of the invoice
+				const key = `${r.subtype}:${r.citizenid ?? ''}:${r.d}`;
 				if (seen.has(key)) copies.push(Number(r.id));
 				else seen.add(key);
 			}
@@ -747,7 +750,6 @@ export function createTelemetry({ db, settings, logs, notifications, audit, conf
 			const purged = await purgeOld();
 			purged.archived = archived;
 			purged.rolled_up = { perf_metrics: await rollups.rollup('perf_metrics'), db_table_stats: await rollups.rollup('db_table_stats') };
-			purged.repeated_logs = await dedupeLoopedLogs();
 			await screen.purge();
 			return purged;
 		},

@@ -748,6 +748,7 @@ test('a game log row sent again and again is stored once', async () => {
 	const { db, telemetry } = await setup();
 	const invoice = { type: 'game_log', subtype: 'sky_phone_billing_invoices', ts: ago(30), data: { id: 'a1b2-uuid', amount: 500 } };
 	await telemetry.ingestBatch({ events: [invoice, invoice] });
+	await telemetry.ingestBatch({ events: [{ ...invoice, ts: ago(10) }] });
 	await telemetry.ingestBatch({ events: [invoice, { ...invoice, data: { id: 'c3d4-uuid', amount: 500 } }] });
 	const rows = (await db.raw('SELECT data->>\'id\' AS id FROM tel_events WHERE subtype = \'sky_phone_billing_invoices\' ORDER BY id')).rows;
 	assert.deepEqual(rows.map(r => r.id), ['a1b2-uuid', 'c3d4-uuid']);
@@ -756,7 +757,8 @@ test('a game log row sent again and again is stored once', async () => {
 test('the copies of a game log sent in a loop are removed once, the first kept', async () => {
 	const { db, telemetry } = await setup();
 	const add = (subtype, data, ts = '2026-12-01T10:00:00Z') => db.raw('INSERT INTO tel_events (ts, type, subtype, data) VALUES ($1, \'game_log\', $2, $3)', [ts, subtype, JSON.stringify(data)]);
-	for (let i = 0; i < 4; i++) await add('sky_phone_billing_invoices', { id: 'a1b2-uuid', amount: 500 });
+	// Each copy came with its own date
+	for (let i = 0; i < 4; i++) await add('sky_phone_billing_invoices', { id: 'a1b2-uuid', amount: 500 }, `2026-12-01T1${i}:00:00Z`);
 	await add('sky_phone_billing_invoices', { id: 'c3d4-uuid', amount: 80 });
 	await add('sky_phone_billing_invoices', { id: 'c3d4-uuid', amount: 80 });
 	// Other tables are never touched, even identical rows

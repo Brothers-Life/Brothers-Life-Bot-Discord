@@ -83,7 +83,9 @@ export function createStorage({ db, settings, cache, config = {}, audit, logs, n
 			// 24 bytes of row header + 4 of line pointer, about 10 % of alignment and page room
 			const live = width === null ? null : Number(r.rows) * (width + 28) * 1.1;
 			const free = live === null ? null : Math.max(0, Math.round(heap - live));
-			return { schema: r.schema, name: r.name, bytes: Number(r.total), rows: Math.round(Number(r.rows)), free };
+			// Room taken by a rewrite: the copy of what is still alive, indexes included, and as much of journal (WAL)
+			const need = Math.ceil(Number(r.total) * (free === null || !heap ? 1 : 1 - free / heap) * 2);
+			return { schema: r.schema, name: r.name, bytes: Number(r.total), rows: Math.round(Number(r.rows)), free, need };
 		});
 	}
 
@@ -184,7 +186,7 @@ export function createStorage({ db, settings, cache, config = {}, audit, logs, n
 	}
 
 	// Rewrites a table to give its free room back to the disk (CLUSTER: the rows in date order, indexes rebuilt).
-	// Needs as much free room as the table while it runs, and blocks its writes meanwhile (minutes for the biggest).
+	// Needs room for a copy of the live rows and its journal while it runs, and blocks its writes meanwhile (minutes for the biggest).
 	// Started in the background; its progress is in compactionState().
 	async function compact(actor, table) {
 		if (!actor?.can?.('status.manage')) throw new ForbiddenError('Permission manquante : status.manage');
@@ -204,7 +206,8 @@ export function createStorage({ db, settings, cache, config = {}, audit, logs, n
 		if (!cfg.quotaMb) throw new ValidationError('Indique d’abord le quota de la base : sans lui, impossible de savoir s’il reste la place de recopier la table.');
 		const size = Number((await raw('SELECT pg_database_size(current_database()) AS bytes')).rows[0].bytes);
 		const free = cfg.quotaMb * 1024 * 1024 - size;
-		if (free < before * 1.2) throw new ValidationError(`Pas assez de place pour recopier cette table (il faut environ ${Math.ceil(before * 1.2 / 1048576)} Mo libres).`);
+		const need = (await tables(30)).find(t => t.schema === 'public' && t.name === table)?.need ?? before * 2;
+		if (free < need) throw new ValidationError(`Pas assez de place pour recopier cette table (il faut environ ${Math.ceil(need / 1048576)} Mo libres).`);
 		const index = await orderIndex(table);
 		if (!index) throw new ValidationError('Cette table n’a pas d’index pour être recopiée.');
 		// Claimed in the database: one compaction at a time whatever the process
@@ -244,7 +247,7 @@ export function createStorage({ db, settings, cache, config = {}, audit, logs, n
 		const room = cfg.quotaMb * 1048576 - size;
 		const candidate = (await tables(30))
 			.filter(t => t.schema === 'public' && t.free !== null && t.free >= autoCompact.minBytes && t.free >= t.bytes * autoCompact.share)
-			.filter(t => now() - (last[t.name] ?? 0) >= autoCompact.everyMs && room >= t.bytes * 1.2)
+			.filter(t => now() - (last[t.name] ?? 0) >= autoCompact.everyMs && room >= t.need)
 			.sort((a, b) => b.free - a.free)[0];
 		if (!candidate) return null;
 		await settings.set(AUTO_KEY, { ...last, [candidate.name]: now() });

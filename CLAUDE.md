@@ -89,6 +89,7 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 - **Membres** : `members` est un service du bot (`BOT_SERVICES`) ; recherche, annuaire et fiche lisent les listes de membres en mémoire (`executor.listMembers`, chargées par `loadMembers` au démarrage), sans appel à Discord. Sans accents ni majuscules, lettres fantaisie comprises (`searchable`).
 - **Journaux du jeu** : index dans `src/core/telemetry/searchIndexes.js`, créés en arrière-plan par le bot (`searchIndexTick`, `CREATE INDEX CONCURRENTLY`, extension `pg_trgm`), pas par une migration. Une requête doit reprendre **le texte exact** de `JOURNAL` pour qu’ils servent. `newest()` lit 1, 7, 30 puis 90 jours et s’arrête dès qu’il a assez de lignes ; temps limité à 12 s, `covered` = jours vraiment lus (`PartialSearch` dans le panel).
 - Panel : `useDebounced` (`web/src/hooks/use-debounced.ts`) pour tout champ qui interroge le serveur (pas `useDeferredValue`, qui envoie une requête par touche), `signal` passé à `api()`, `placeholderData: (prev) => prev`.
+- Copies de factures `sky_phone_billing_invoices` (3,5 M reçues en boucle jusqu’au 2026-12-15, même contenu, date différente) : supprimées par lots toutes les 10 min (`dedupeLoopedLogs`, réglage `telemetry.dedupe2`), un exemplaire gardé. Compaction de nuit : il faut la place de 2 × ce qui est vivant dans la table (`need`), plus 1,2 × la table entière.
 - Aucune requête SQL qui dure (attente de verrou comprise) : elle empêche VACUUM de nettoyer toute la base.
 
 ### Suggestions et bugs (`src/core/feedback.js`, page `/feedback`)
