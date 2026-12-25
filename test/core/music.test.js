@@ -191,7 +191,8 @@ test('join without music: the bot comes with its player, the first search starts
 	assert.equal(backend.joined.get(MAIN), VOICE);
 	assert.equal(out.state.connected, true);
 	assert.equal(out.state.current, null);
-	await new Promise(resolve => setTimeout(resolve, 5));
+	// Posted in the background, after a read of the settings
+	for (let i = 0; i < 100 && !executor.musicMessages.length; i++) await new Promise(resolve => setTimeout(resolve, 5));
 	assert.equal(executor.musicMessages.at(-1).channelId, VOICE, 'player posted in the chat of the voice channel');
 	assert.equal((await music.join(member(BOB), MAIN)).joined, false, 'already there: nothing new');
 
