@@ -280,6 +280,8 @@ test('search: parts on their own, quotes, looped invoices left out, same answers
 	const plan = await db.transaction(async () => {
 		await db.raw('SET LOCAL enable_seqscan = off');
 		await db.raw('SET LOCAL enable_indexscan = off');
+		// Smaller, so preferred on a table of a few rows
+		await db.raw('DROP INDEX idx_tel_events_journal');
 		return (await db.raw(`EXPLAIN SELECT 1 FROM tel_events WHERE ${JOURNAL} AND (data::text ILIKE '%coffre%' OR player_name ILIKE '%coffre%' OR citizenid ILIKE '%coffre%')`)).rows.map(r => r['QUERY PLAN']).join('\n');
 	})();
 	assert.match(plan, /idx_tel_events_text/);
