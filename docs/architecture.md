@@ -82,4 +82,4 @@ Les versions 1.x ne peuvent pas être réinstallées depuis le panel sur une bas
 3. L'ancien finit ce qu'il fait (2 s au plus), note les événements traités et la musique en cours, puis rend le verrou PostgreSQL.
 4. Le nouveau prend le verrou, traite les événements arrivés entre-temps et rejoint les salons vocaux.
 
-Il faut pour cela un hébergement qui lance la nouvelle copie avant d'arrêter l'ancienne : sur webgune, un service **web** (jamais un service « Bot », qui arrête d'abord). Avec deux copies permanentes, la seconde prend la main si la première tombe.
+Il faut pour cela un hébergement qui lance la nouvelle copie avant d'arrêter l'ancienne : sur webgune, le service « Bot » en **mode shard** (plusieurs exemplaires remplacés un par un, `docs/webgune.md`), ou un service web. Avec plusieurs copies permanentes, une autre prend la main si l'active tombe.

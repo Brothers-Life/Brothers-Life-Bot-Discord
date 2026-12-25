@@ -67,10 +67,9 @@ Dans Discord > OAuth2 > Redirects : `https://<domaine du panel>/api/auth/callbac
 
 ## Bot sans coupure
 
-Le bot tourne dans un service **web** (`brl-bot-live`), branche `bot`, build Dockerfile, mêmes variables que l'ancien service « Bot Discord » `brl-bot` :
-1. Mettre `brl-bot` à jour avec une version qui connaît le verrou (sinon les deux bots répondraient en même temps).
-2. Créer `brl-bot-live`, y recopier les variables de `brl-bot` (sans `PORT`) : il se connecte et attend (« Another bot is active »).
-3. Arrêter `brl-bot` : `brl-bot-live` prend la main. Garder l'ancien arrêté.
+`brl-bot` (type « Bot Discord », branche `bot`) tourne en **mode shard** avec 3 exemplaires (onglet Bot). Ce n'est pas pour répartir les serveurs : un seul exemplaire est actif et voit tout, les autres sont connectés et attendent (« Another bot is active »). webgune les remplace un par un à chaque mise à jour, et l'actif passe la main en moins d'une seconde.
+- **Garder au moins 2 exemplaires, 3 de préférence.** Mode shard coupé = un seul exemplaire, donc une coupure à chaque mise à jour.
+- Changer le nombre de shards les redémarre tous : coupure à ce moment-là.
 
 **Archives** : `ARCHIVE_BASE_URL=https://manager.brotherslife.fr` et `ARCHIVE_KEY` (clé du service média, droit `files:write`) sur le bot seulement.
 
