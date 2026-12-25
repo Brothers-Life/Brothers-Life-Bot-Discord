@@ -23,8 +23,10 @@ export async function execute(client) {
 	const mainId = await network.getMainId();
 	if (mainId && client.guilds.cache.has(mainId)) {
 		try {
-			const members = await client.guilds.cache.get(mainId).members.fetch();
-			logger.info(`Main server members cached (${members.size})`);
+			// Usually loaded while waiting to take over: Discord refuses a second full list within 30 s
+			const guild = client.guilds.cache.get(mainId);
+			if (guild.members.cache.size < guild.memberCount) await guild.members.fetch();
+			logger.info(`Main server members cached (${guild.members.cache.size})`);
 		}
 		catch (error) {
 			logger.warn('Unable to fetch the members of the main server:', error);
