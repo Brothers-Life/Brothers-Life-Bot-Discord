@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ActivityType, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, GuildVerificationLevel, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes } from 'discord.js';
+import { ActionRowBuilder, ActivityType, AttachmentBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, GuildVerificationLevel, OverwriteType, PermissionFlagsBits, PermissionsBitField, RESTJSONErrorCodes } from 'discord.js';
 import { noticePayload, panelPayload, ratingPayload, welcomePayload } from './ticketsUi.js';
 import { buildEmbeds, emojiOf } from './messages.js';
 import { roomPanel } from './voiceUi.js';
@@ -57,6 +57,9 @@ const DANGEROUS_PERMISSIONS = [
 	PermissionFlagsBits.ManageMessages,
 	PermissionFlagsBits.MentionEveryone,
 ];
+// Closed to the members in a suggestion channel, except for the roles carrying one of CHANNEL_STAFF
+const CHANNEL_WRITING = ['SendMessages', 'CreatePublicThreads', 'CreatePrivateThreads'];
+const CHANNEL_STAFF = [PermissionFlagsBits.ManageMessages, PermissionFlagsBits.ManageChannels];
 const LOG_PERMISSIONS = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks];
 
 // A log message ({ title, description, fields, color, author, thumbnail, image, url, footer, category, type }) as an embed
@@ -616,6 +619,60 @@ export function createExecutor(client) {
 				}
 			}
 			return (await channel.send(payload)).id;
+		},
+
+		// Members write in the threads of the channel only. Returns the permissions it had, for unlockFeedbackChannel
+		async lockFeedbackChannel(channelId) {
+			const channel = await client.channels.fetch(channelId);
+			const { guild } = channel;
+			const me = guild.members.me;
+			const everyone = guild.roles.everyone.id;
+			const changes = [];
+			// The bot keeps posting (an administrator ignores the permissions of channels)
+			if (!me.permissions.has(PermissionFlagsBits.Administrator)) {
+				changes.push({ id: me.id, type: OverwriteType.Member, perms: { ViewChannel: true, SendMessages: true, SendMessagesInThreads: true, CreatePublicThreads: true } });
+			}
+			// A role allowed here would win over @everyone: only the staff and bot roles keep it
+			for (const overwrite of channel.permissionOverwrites.cache.values()) {
+				const role = overwrite.type === OverwriteType.Role && overwrite.id !== everyone ? guild.roles.cache.get(overwrite.id) : null;
+				if (!role || role.managed || role.permissions.any(CHANNEL_STAFF)) continue;
+				const allowed = CHANNEL_WRITING.filter(name => overwrite.allow.has(PermissionFlagsBits[name]));
+				if (allowed.length) changes.push({ id: role.id, type: OverwriteType.Role, perms: Object.fromEntries(allowed.map(name => [name, null])) });
+			}
+			changes.push({ id: everyone, type: OverwriteType.Role, perms: { ...Object.fromEntries(CHANNEL_WRITING.map(name => [name, false])), SendMessagesInThreads: true } });
+
+			const previous = [];
+			try {
+				for (const { id, type, perms } of changes) {
+					const before = channel.permissionOverwrites.cache.get(id);
+					const state = name => (before?.allow.has(PermissionFlagsBits[name]) ? true : before?.deny.has(PermissionFlagsBits[name]) ? false : null);
+					const old = { id, type, perms: Object.fromEntries(Object.keys(perms).map(name => [name, state(name)])) };
+					await channel.permissionOverwrites.edit(id, perms, { type, reason: 'Salon de suggestions : messages dans les fils seulement' });
+					previous.push(old);
+				}
+			}
+			catch (error) {
+				for (const { id, type, perms } of previous.reverse()) await channel.permissionOverwrites.edit(id, perms, { type }).catch(() => null);
+				throw error;
+			}
+			return previous;
+		},
+
+		async unlockFeedbackChannel(channelId, previous) {
+			let channel;
+			try {
+				channel = await client.channels.fetch(channelId);
+			}
+			catch (error) {
+				// Deleted channel: nothing to give back
+				if (error.code === RESTJSONErrorCodes.UnknownChannel) return;
+				throw error;
+			}
+			for (const { id, type, perms } of [...previous].reverse()) {
+				// Role deleted since
+				if (type === OverwriteType.Role && !channel.guild.roles.cache.has(id)) continue;
+				await channel.permissionOverwrites.edit(id, perms, { type, reason: 'Salon de suggestions : de nouveau ouvert' });
+			}
 		},
 
 		// --- Server templates ------------------------------------------------------------------------

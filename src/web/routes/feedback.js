@@ -40,8 +40,13 @@ export function registerFeedbackRoutes(app, { core }) {
 		const { guildId } = request.params;
 		if (!await network.find(guildId)) throw new NotFoundError('Serveur introuvable.');
 		const boxes = (await feedback.boxes(guildId)).filter(b => (b.kind === 'staff' ? request.actor.can('feedback.staff') : request.actor.can('feedback.view')));
-		const [channels, roles] = await Promise.all([executor.listTextChannels(guildId), executor.listRoles(guildId)]);
-		return { boxes, channels, roles, presets: Object.entries(feedback.presets).map(([key, p]) => ({ key, name: p.name, kind: p.kind })) };
+		const [channels, roles, errors] = await Promise.all([executor.listTextChannels(guildId), executor.listRoles(guildId), feedback.lockErrors()]);
+		return {
+			boxes: boxes.map(b => ({ ...b, lockError: errors[b.config.channelId] ?? null })),
+			channels,
+			roles,
+			presets: Object.entries(feedback.presets).map(([key, p]) => ({ key, name: p.name, kind: p.kind })),
+		};
 	});
 
 	app.post('/api/feedback/:guildId/boxes', {

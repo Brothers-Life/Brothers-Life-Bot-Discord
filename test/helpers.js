@@ -406,8 +406,20 @@ export function createFakeExecutor() {
 			this.reviews.push({ channelId, itemId: view.item.id });
 			return String(780000000000000000n + BigInt(this.reviews.length));
 		},
+		feedbackPanels: [],
 		async publishFeedbackPanel(channelId, messageId) {
-			return messageId ?? '790000000000000001';
+			if (messageId) return messageId;
+			this.feedbackPanels.push(channelId);
+			return String(790000000000000000n + BigInt(this.feedbackPanels.length));
+		},
+		feedbackLocks: [],
+		async lockFeedbackChannel(channelId) {
+			if (this.failOn.has(channelId)) throw new Error('Missing Permissions');
+			this.feedbackLocks.push([channelId, true]);
+			return [{ id: 'everyone', type: 0, perms: { SendMessages: null } }];
+		},
+		async unlockFeedbackChannel(channelId, previous) {
+			this.feedbackLocks.push([channelId, false, previous]);
 		},
 		lockedThreads: [],
 		async lockThread(threadId) {

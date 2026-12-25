@@ -13,7 +13,7 @@ async function setup() {
 	let clock = Date.now();
 	const ctx = await withNetwork();
 	const { core, executor, owner } = ctx;
-	const feedback = createFeedback({ db: core.db, network: core.network, ranks: core.ranks, audit: core.audit, executor, logger: { warn: () => undefined }, now: () => clock });
+	const feedback = createFeedback({ db: core.db, network: core.network, ranks: core.ranks, audit: core.audit, executor, logger: { warn: () => undefined }, now: () => clock, panelDelayMs: 20 });
 	const modo = await core.ranks.create(owner, { name: 'Modo', level: 20, permissions: ['feedback.manage', 'feedback.staff'] });
 	await core.ranks.assignDirect(owner, ALICE, modo.id);
 	const submit = async (box, userId, values, options) => {
@@ -128,4 +128,56 @@ test('box type: /proposer lists suggestion boxes, /bug the bug ones (staff box f
 	// The type can be changed, never for the staff box
 	assert.equal((await feedback.updateBox(owner, bugs.id, { config: { ...bugs.config, type: 'suggestion' } })).config.type, 'suggestion');
 	assert.equal((await feedback.updateBox(owner, staff.id, { config: { ...staff.config, type: 'suggestion' } })).config.type, 'bug');
+});
+
+test('panel kept at the bottom: posted again once after a burst of messages, the old one removed', async () => {
+	const { feedback, owner, executor } = await setup();
+	const wait = () => new Promise(resolve => { setTimeout(resolve, 200); });
+	let box = await feedback.createBox(owner, MAIN, { preset: 'suggestions', config: { channelId: C_PUBLIC } });
+	box = await feedback.updateBox(owner, box.id, { config: box.config, panelChannelId: C_PUBLIC });
+	const first = (await feedback.publishPanel(owner, box.id)).panelMessageId;
+
+	await feedback.onMessage({ channelId: C_PUBLIC });
+	await feedback.onMessage({ channelId: C_PUBLIC });
+	await feedback.onMessage({ channelId: C_STAFF });
+	await wait();
+	const moved = (await feedback.getBox(box.id)).panelMessageId;
+	assert.notEqual(moved, first);
+	assert.deepEqual(executor.feedbackPanels, [C_PUBLIC, C_PUBLIC], 'published, then moved once');
+	assert.deepEqual(executor.deleted.at(-1), [C_PUBLIC, first]);
+
+	await feedback.updateBox(owner, box.id, { config: { ...box.config, panelAtBottom: false }, panelChannelId: C_PUBLIC });
+	await feedback.onMessage({ channelId: C_PUBLIC });
+	await wait();
+	assert.equal((await feedback.getBox(box.id)).panelMessageId, moved);
+});
+
+test('publication channel: locked once, given back when no box wants it, refusal shown and tried again on save', async () => {
+	const { feedback, owner, executor } = await setup();
+	const ideas = await feedback.createBox(owner, MAIN, { preset: 'suggestions', config: { channelId: C_PUBLIC } });
+	const bugs = await feedback.createBox(owner, MAIN, { preset: 'bugs', config: { channelId: C_PUBLIC } });
+	const staff = await feedback.createBox(owner, MAIN, { preset: 'staff', config: { channelId: C_STAFF } });
+	assert.deepEqual([ideas.config.lockChannel, bugs.config.lockChannel, staff.config.lockChannel], [true, true, false]);
+	await feedback.tick();
+	await feedback.tick();
+	assert.deepEqual(executor.feedbackLocks, [[C_PUBLIC, true]]);
+
+	await feedback.deleteBox(owner, bugs.id);
+	await feedback.tick();
+	assert.equal(executor.feedbackLocks.length, 1, 'the other box still wants it');
+	await feedback.updateBox(owner, ideas.id, { config: { ...ideas.config, lockChannel: false } });
+	await feedback.tick();
+	assert.deepEqual(executor.feedbackLocks.at(-1), [C_PUBLIC, false, [{ id: 'everyone', type: 0, perms: { SendMessages: null } }]]);
+
+	executor.failOn.add(C_PUBLIC);
+	await feedback.updateBox(owner, ideas.id, { config: ideas.config });
+	await feedback.tick();
+	assert.deepEqual(await feedback.lockErrors(), { [C_PUBLIC]: 'Missing Permissions' });
+	executor.failOn.delete(C_PUBLIC);
+	await feedback.tick();
+	assert.equal(executor.feedbackLocks.length, 2, 'not tried again every minute');
+	await feedback.updateBox(owner, ideas.id, { config: ideas.config });
+	await feedback.tick();
+	assert.deepEqual(await feedback.lockErrors(), {});
+	assert.deepEqual(executor.feedbackLocks.at(-1), [C_PUBLIC, true]);
 });

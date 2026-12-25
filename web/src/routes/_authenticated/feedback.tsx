@@ -33,9 +33,9 @@ type Status = { key: string; label: string; emoji: string; color: string; final:
 type Urgency = { key: string; label: string; color: string; pingRoleIds: string[]; slaMinutes: number }
 type BoxConfig = {
   type: 'suggestion' | 'bug'; channelId: string | null; reviewChannelId: string | null; acceptedChannelId: string | null; rejectedChannelId: string | null; form: FormDef; statuses: Status[]
-  votes: boolean; anonymousAllowed: boolean; allowedRoleIds: string[]; cooldownMinutes: number; thread: boolean; dmAuthor: boolean; urgencies: Urgency[]
+  votes: boolean; anonymousAllowed: boolean; allowedRoleIds: string[]; cooldownMinutes: number; thread: boolean; dmAuthor: boolean; panelAtBottom: boolean; lockChannel: boolean; urgencies: Urgency[]
 }
-type Box = { id: number; guildId: string; name: string; kind: 'public' | 'staff'; config: BoxConfig; panelChannelId: string | null; panelMessageId: string | null }
+type Box = { id: number; guildId: string; name: string; kind: 'public' | 'staff'; config: BoxConfig; panelChannelId: string | null; panelMessageId: string | null; lockError?: string | null }
 type Item = {
   id: number; number: number; title: string; answers: { id: string; label: string; value: string }[]; status: string; statusReason: string | null; urgency: string | null
   approved: boolean; anonymous: boolean; up: number; down: number; createdAt: number; duplicateOf: number | null
@@ -390,7 +390,11 @@ function BoxSettings({ box, data, guildId, onDeleted, onDuplicated }: { box: Box
             <label className='flex items-center gap-2'><Checkbox checked={c.thread} disabled={!manage} onCheckedChange={(v) => set({ thread: v === true })} /> Fil de discussion sous chaque proposition</label>
             <label className='flex items-center gap-2'><Checkbox checked={c.anonymousAllowed} disabled={!manage} onCheckedChange={(v) => set({ anonymousAllowed: v === true })} /> Autoriser l’anonymat (nom visible par le staff seulement)</label>
             <label className='flex items-center gap-2'><Checkbox checked={c.dmAuthor} disabled={!manage} onCheckedChange={(v) => set({ dmAuthor: v === true })} /> Prévenir l’auteur en MP à chaque statut</label>
+            <label className='flex items-center gap-2'><Checkbox checked={c.panelAtBottom} disabled={!manage} onCheckedChange={(v) => set({ panelAtBottom: v === true })} /> Garder le panneau tout en bas du salon</label>
+            <label className='flex items-center gap-2'><Checkbox checked={c.lockChannel} disabled={!manage} onCheckedChange={(v) => set({ lockChannel: v === true })} /> Bloquer les messages dans le salon de publication (discussion dans les fils)</label>
           </div>
+          {c.lockChannel && <p className='text-xs text-muted-foreground'>Appliqué dans la minute après l’enregistrement. Les rôles qui gèrent les messages ou les salons gardent leurs droits ; si tu décoches, le salon retrouve ses permissions d’avant.</p>}
+          {c.lockChannel && box.lockError && <p role='alert' className='text-sm text-destructive'>Discord a refusé de bloquer le salon ({box.lockError}) : vérifie que le bot peut « Gérer les rôles » et voir ce salon. Nouvel essai toutes les heures, ou dès qu’une boîte est enregistrée.</p>}
           <div className='flex flex-wrap items-end gap-3 rounded-md border border-dashed p-3'>
             <div className='grid min-w-60 flex-1 gap-1.5'><Label>Panneau avec le bouton « Proposer »</Label><ChannelSelect channels={data.channels} value={panelChannelId} disabled={!manage} onChange={setPanelChannelId} label='Salon du panneau' /></div>
             {manage && <Button variant='outline' onClick={() => panel.mutate()} disabled={!panelChannelId || panel.isPending}><Send /> {box.panelMessageId ? 'Mettre à jour' : 'Publier'} le panneau</Button>}

@@ -9,6 +9,12 @@ definePermission('feedback.staff', { label: 'Voir et signaler les bugs internes 
 const SNOWFLAKE = /^\d{17,20}$/;
 const COLOR = /^#[0-9a-f]{6}$/i;
 const FORM_TTL_MS = 15 * 60_000;
+// The panel goes back to the bottom once the channel has been quiet for this long
+const PANEL_DELAY_MS = 2000;
+const PANEL_CHANNELS_TTL_MS = 30_000;
+// A channel Discord refused to lock (or to give back) is tried again after this long, or once a box is saved
+const LOCK_RETRY_MS = 3600_000;
+const LOCK_KEY = 'feedback.lock:';
 const int = (value, min, max, fallback) => (Number.isInteger(value) ? Math.min(Math.max(value, min), max) : fallback);
 const snowflakeOrNull = value => (SNOWFLAKE.test(value) ? value : null);
 
@@ -114,11 +120,15 @@ export function normalizeBoxConfig(input = {}, preset = PRESETS.suggestions) {
 		cooldownMinutes: int(input.cooldownMinutes, 0, 10_080, preset.kind === 'public' ? 10 : 0),
 		thread: input.thread !== false,
 		dmAuthor: input.dmAuthor !== false,
+		// The panel is posted again under each new message of its channel
+		panelAtBottom: input.panelAtBottom !== false,
+		// Members only write in the threads of the publication channel (a staff box may live in a staff chat: off by default)
+		lockChannel: input.lockChannel !== undefined ? Boolean(input.lockChannel) : preset.kind === 'public',
 		urgencies,
 	};
 }
 
-export function createFeedback({ db, network, ranks, audit, executor, logger = console, now = Date.now }) {
+export function createFeedback({ db, network, ranks, audit, executor, logger = console, now = Date.now, panelDelayMs = PANEL_DELAY_MS }) {
 	const q = {
 		boxes: db.prepare('SELECT * FROM feedback_boxes WHERE guild_id = ? ORDER BY id'),
 		allBoxes: db.prepare('SELECT * FROM feedback_boxes ORDER BY id'),
@@ -126,6 +136,12 @@ export function createFeedback({ db, network, ranks, audit, executor, logger = c
 		insertBox: db.prepare('INSERT INTO feedback_boxes (guild_id, name, kind, config, created_at) VALUES (?, ?, ?, ?, ?)'),
 		updateBox: db.prepare('UPDATE feedback_boxes SET name = ?, config = ?, panel_channel_id = ? WHERE id = ?'),
 		setPanel: db.prepare('UPDATE feedback_boxes SET panel_channel_id = ?, panel_message_id = ? WHERE id = ?'),
+		movePanel: db.prepare('UPDATE feedback_boxes SET panel_message_id = ? WHERE id = ? AND panel_message_id = ? AND panel_channel_id = ?'),
+		panelsIn: db.prepare('SELECT * FROM feedback_boxes WHERE panel_channel_id = ? AND panel_message_id IS NOT NULL ORDER BY id'),
+		// Channels locked by the boxes: { previous: permissions to give back, error, at }, one settings row per channel
+		locks: db.prepare(`SELECT key, value FROM settings WHERE key LIKE '${LOCK_KEY}%' ORDER BY key`),
+		setLock: db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value'),
+		removeLock: db.prepare('DELETE FROM settings WHERE key = ?'),
 		deleteBox: db.prepare('DELETE FROM feedback_boxes WHERE id = ?'),
 		nextNumber: db.prepare('SELECT COALESCE(MAX(number), 0) + 1 AS n FROM feedback_items WHERE box_id = ?'),
 		insertItem: db.prepare(`
@@ -155,6 +171,11 @@ export function createFeedback({ db, network, ranks, audit, executor, logger = c
 	};
 	// `${boxId}:${userId}` -> answers of a multi-step form in progress
 	const forms = new Map();
+
+	// Channels holding a panel, kept a short while: every message of the network asks for them
+	let panelChannels = { at: -Infinity, ids: new Set() };
+	const panelTimers = new Map();
+	let syncingLocks = false;
 
 	function toBox(row) {
 		if (!row) return null;
@@ -226,8 +247,89 @@ export function createFeedback({ db, network, ranks, audit, executor, logger = c
 		return await getItem(item.id);
 	}
 
+	async function hasPanel(channelId) {
+		if (now() - panelChannels.at > PANEL_CHANNELS_TTL_MS) {
+			panelChannels = { at: now(), ids: new Set((await q.allBoxes.all()).filter(b => b.panel_message_id).map(b => b.panel_channel_id)) };
+		}
+		return panelChannels.ids.has(channelId);
+	}
+
+	// Posts the panels of a channel again, under everything else, then removes the old ones
+	async function movePanels(channelId) {
+		for (const box of (await q.panelsIn.all(channelId)).map(toBox)) {
+			if (!box.config.panelAtBottom) continue;
+			const messageId = await executor.publishFeedbackPanel(channelId, null, box);
+			// Published from the panel (or moved) meanwhile: the other message wins
+			const kept = (await q.movePanel.run(messageId, box.id, box.panelMessageId, channelId)).changes;
+			await executor.deleteMessage(channelId, kept ? box.panelMessageId : messageId).catch(() => null);
+		}
+	}
+
+	async function readLocks() {
+		return new Map((await q.locks.all()).map(row => [row.key.slice(LOCK_KEY.length), JSON.parse(row.value)]));
+	}
+
+	// Locks the publication channels of the boxes asking for it, gives their permissions back to the others.
+	// Only called by the tick of the bot process, so that a channel is never handled twice at once.
+	async function syncLocks() {
+		if (syncingLocks) return;
+		syncingLocks = true;
+		try {
+			const wanted = new Set((await service.boxes()).filter(b => b.config.lockChannel && b.config.channelId).map(b => b.config.channelId));
+			const locks = await readLocks();
+			const save = (channelId, state) => q.setLock.run(LOCK_KEY + channelId, JSON.stringify(state));
+			const waiting = lock => lock?.error && now() - lock.at < LOCK_RETRY_MS;
+			for (const channelId of wanted) {
+				const lock = locks.get(channelId);
+				if (lock?.previous || waiting(lock)) continue;
+				try {
+					await save(channelId, { previous: await executor.lockFeedbackChannel(channelId), error: null, at: now() });
+				}
+				catch (error) {
+					logger.warn(`Feedback channel ${channelId} not locked:`, error.message);
+					await save(channelId, { previous: null, error: error.message, at: now() });
+					continue;
+				}
+				await movePanels(channelId).catch(error => logger.warn('Feedback panel not moved:', error.message));
+			}
+			for (const [channelId, lock] of locks) {
+				if (wanted.has(channelId) || (lock.previous && waiting(lock))) continue;
+				try {
+					if (lock.previous) await executor.unlockFeedbackChannel(channelId, lock.previous);
+					await q.removeLock.run(LOCK_KEY + channelId);
+				}
+				catch (error) {
+					logger.warn(`Feedback channel ${channelId} not unlocked:`, error.message);
+					await save(channelId, { ...lock, error: error.message, at: now() });
+				}
+			}
+		}
+		finally {
+			syncingLocks = false;
+		}
+	}
+
 	const service = {
 		presets: PRESETS,
+
+		// A message arrived in a channel: its panels go back to the bottom. The bot only reports members'
+		// messages and its own suggestions / bugs, never panels or other bots (two "always last" messages would loop)
+		async onMessage({ channelId }) {
+			if (!await hasPanel(channelId)) return;
+			clearTimeout(panelTimers.get(channelId));
+			const timer = setTimeout(() => {
+				panelTimers.delete(channelId);
+				movePanels(channelId).catch(error => logger.warn('Feedback panel not moved:', error.message));
+			}, panelDelayMs);
+			timer.unref?.();
+			panelTimers.set(channelId, timer);
+		},
+
+		// channelId -> why Discord refused to lock it
+		async lockErrors() {
+			return Object.fromEntries([...await readLocks()].filter(([, lock]) => lock.error).map(([channelId, lock]) => [channelId, lock.error]));
+		},
+
 		boxes: async guildId => (guildId ? await q.boxes.all(guildId) : await q.allBoxes.all()).map(toBox),
 
 		// Boxes of one type (suggestion / bug) a member may post in, for /proposer and /bug
@@ -250,6 +352,10 @@ export function createFeedback({ db, network, ranks, audit, executor, logger = c
 			if (!actor.can('feedback.manage')) throw new ForbiddenError('Permission manquante : feedback.manage');
 			const box = await getBox(id);
 			await q.updateBox.run(String(name ?? box.name).slice(0, 60) || box.name, JSON.stringify(normalizeBoxConfig(config ?? box.config, presetOf(box.kind, (config ?? box.config).type ?? box.config.type))), snowflakeOrNull(panelChannelId), id);
+			// Saving tries a refused lock again at the next tick
+			for (const [channelId, lock] of await readLocks()) {
+				if (lock.error) await q.setLock.run(LOCK_KEY + channelId, JSON.stringify({ ...lock, at: 0 }));
+			}
 			await audit.record({ actorId: actor.id, source: actor.source ?? 'panel', action: 'feedback.box_update', guildId: box.guildId, target: String(id), details: { name: name ?? box.name } });
 			return await getBox(id);
 		},
@@ -449,8 +555,9 @@ export function createFeedback({ db, network, ranks, audit, executor, logger = c
 			return item;
 		},
 
-		// Every minute: staff bugs still unassigned after their urgency delay
+		// Every minute: channels to lock or give back, staff bugs still unassigned after their urgency delay
 		async tick() {
+			await syncLocks().catch(error => logger.warn('Feedback channels not checked:', error.message));
 			for (const row of await q.pendingStaff.all()) {
 				const config = normalizeBoxConfig(JSON.parse(row.config), PRESETS.staff);
 				const urgency = config.urgencies.find(u => u.key === row.urgency);

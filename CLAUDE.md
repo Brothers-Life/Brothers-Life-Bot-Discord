@@ -76,6 +76,10 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 - `tick()` chaque minute : début et fin des concours (annonce + notification `invite_contest`, lot remis à la main), gagnants du mois le 1er, départs manqués rattrapés une fois par heure seulement si la liste des membres est complète (≥ 95 % de `memberCount`).
 - Permissions `invites.view` / `.manage` ; audit `referrals.*` (la catégorie de log `invites` est déjà celle des invitations Discord créées/supprimées).
 
+### Suggestions et bugs (`src/core/feedback.js`, page `/feedback`)
+- `config.panelAtBottom` (vrai par défaut) : le panneau est reposté sous chaque nouveau message de son salon (`feedback.onMessage`, événement `feedbackMessage.js`, 2 s de délai). Les panneaux, messages collants et autres bots sont ignorés, sinon ils se répondraient en boucle.
+- `config.lockChannel` (vrai par défaut, sauf boîte staff) : écriture et création de fils fermées à @everyone dans le salon de publication, fils ouverts (`executor.lockFeedbackChannel`). Fait par `tick()` dans le bot ; permissions d’avant (ou erreur) gardées dans `settings` `feedback.lock:<salon>` et rendues quand plus aucune boîte ne le demande.
+
 ### Annonces de streams (`src/core/streams.js`, `streamProviders.js`, page `/streams`)
 - Modèles par défaut (`defaultPayloads`, envoyés au panel par `streamDefaults()` dans `GET /api/streams` : plus de copie côté TypeScript) : auteur + photo de la chaîne, champs Jeu / Spectateurs / Début, jaquette du jeu, image du live, pied = plateforme. Variables en plus : `{avatar}` `{platform}` `{started}` `{channel}` `{game.image}` (`{chaine.avatar}` `{chaine.lien}`). Un abonnement resté sur l’ancien modèle passe au nouveau à la lecture (`upgradePayloads`, comparaison avec `legacyPayloads`) ; un message modifié n’est jamais touché (bouton « Message par défaut » dans le panel).
 - `cleanFilled` : après remplissage, une image ou un lien non https devient `null` et un champ vide est retiré (sinon Discord refuse tout le message).
