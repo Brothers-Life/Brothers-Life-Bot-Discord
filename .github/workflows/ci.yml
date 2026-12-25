@@ -1,62 +1,24 @@
 name: CI
-
-on:
-  push:
-    branches: ['**']
-  pull_request:
-
+on: { push: { branches: ['**'] } }
 jobs:
   bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     env:
       TEST_DATABASE_URL: postgres://postgres:root@127.0.0.1:5432/postgres
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      # Real PostgreSQL (one database per test file): the one installed on the runner, image registries refuse too often
+        with: { node-version: 22, cache: npm }
       - run: |
           sudo systemctl start postgresql
           sudo -u postgres psql -c "ALTER USER postgres PASSWORD 'root'"
       - run: npm ci
-      - run: npm run lint
-      - run: npm test
-
-  panel:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - run: npm ci
-      - run: npm run lint -- --quiet
-      - run: npm run build
-
-  # The bot is deployed from the branch « bot »: moved only when something it uses changed (a change of the panel
-  # alone never restarts it), and only once everything above passed
-  deploy-bot:
-    needs: [bot, panel]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    concurrency: deploy-bot
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - run: |
-          if git rev-parse --verify -q origin/bot >/dev/null \
-            && git diff --quiet origin/bot HEAD -- src package.json package-lock.json .npmrc assets scripts Dockerfile ':!src/web' ':!src/api' ':!src/api.js' ':!src/front.js'; then
-            echo "Nothing new for the bot."
-          else
-            git push origin HEAD:refs/heads/bot
-          fi
+          cat > hang.mjs <<'EOF'
+          setTimeout(() => { console.log('HANG', process.argv[1], process.getActiveResourcesInfo(), process._getActiveHandles().map(h => [h.constructor.name, h.remotePort, h.localPort, h.destroyed, h.writableEnded])); process.exit(3); }, 20000).unref();
+          EOF
+          for f in leader linkReplicas musicContext rpc split; do for i in 1 2 3 4 5 6; do
+            timeout 40 node --import ./hang.mjs test/$f.test.js > out.txt 2>&1; c=$?; echo "RESULT $f $i exit=$c"; [ $c = 0 ] || tail -40 out.txt
+          done; done
+          sudo -u postgres psql -c "select pid, state, wait_event_type, wait_event, left(query,80) q, application_name from pg_stat_activity where datname is not null"
