@@ -69,8 +69,8 @@ test('behind a load balancer, the bot links to every API replica and each one re
 	const lb = await roundRobin(replicas.map(r => r.port));
 	const link = bot(lb.url);
 	link.start();
-	await until(() => replicas.every(r => r.link.connected));
-	assert.equal(link.links, 2);
+	// Each side learns of the link in its own time
+	await until(() => link.links === 2 && replicas.every(r => r.link.connected));
 	for (const replica of replicas) assert.equal(await replica.link.executor.ping(), 'pong');
 
 	// More dials land on linked replicas: refused, the working links stay

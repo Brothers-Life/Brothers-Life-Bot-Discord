@@ -25,7 +25,7 @@ export function createLeader({ options, logger = console, onLost = () => undefin
 		next.on('error', error => logger.warn('Leader connection:', error.message));
 		await next.connect();
 		// A dead machine is noticed by PostgreSQL in about 25 s instead of two hours
-		await next.query('SET statement_timeout = 0; SET lock_timeout = 0; SET idle_session_timeout = 0; SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3');
+		await next.query('SET statement_timeout = 0; SET lock_timeout = 0; SET idle_session_timeout = 0; SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3; SET client_connection_check_interval = 1000');
 		return next;
 	}
 
@@ -57,7 +57,13 @@ export function createLeader({ options, logger = console, onLost = () => undefin
 				// Our own cut session may still hold it on the server
 				await c.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1 AND pid <> pg_backend_pid()', [name]);
 				await pause(200);
-				if (await tryLock(c)) {
+				// A session of a bot that gave up may hold it for a second: only a lasting refusal means another bot
+				let ok = await tryLock(c);
+				for (let i = 0; i < 6 && !ok; i++) {
+					await pause(500);
+					ok = await tryLock(c);
+				}
+				if (ok) {
 					if (closed) return void await c.end();
 					keep(c);
 					logger.info('Leader lock taken back.');
@@ -88,6 +94,10 @@ export function createLeader({ options, logger = console, onLost = () => undefin
 				let c = null;
 				try {
 					c = await connect();
+					if (closed) {
+						await c.end();
+						break;
+					}
 					client = c;
 					if (!await tryLock(c)) {
 						if (!waited) logger.info('Another bot is active: ready to take over.');

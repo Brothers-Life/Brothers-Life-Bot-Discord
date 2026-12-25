@@ -111,11 +111,11 @@ export function createModeration({ db, network, ranks, audit, executor, settings
 				try {
 					if (await settings.get(key)) throw new ValidationError('Le serveur est déjà verrouillé.');
 					channelIds = await executor.lockGuild(guildId, `Lockdown par ${actor.id}${reason ? ` : ${reason}` : ''}`);
+					await settings.set(key, { channelIds, at: now(), by: actor.id });
 				}
 				finally {
 					lockingDown.delete(guildId);
 				}
-				await settings.set(key, { channelIds, at: now(), by: actor.id });
 				await record(actor, 'moderation.lockdown', guildId, guildId, { channels: channelIds.length, reason: reason || null });
 				return channelIds.length;
 			}
