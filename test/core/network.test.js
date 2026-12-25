@@ -64,3 +64,16 @@ test('managing the network needs network.manage', async () => {
 	await assert.rejects(async () => core.network.activate(alice, OTHER), ForbiddenError);
 	assert.ok(OWNER);
 });
+
+test('servers wrongly noted as left are put back, not those removed by the staff', async () => {
+	const { core, owner } = await withNetwork();
+	const since = Date.now() - 1000;
+	await core.network.markLeft(MAIN);
+	await core.network.upsertSeen({ id: MAIN, name: 'Main' });
+	await core.network.activate(owner, OTHER);
+	await core.network.remove(owner, OTHER);
+	assert.deepEqual(await core.network.activeIds(), []);
+	assert.equal(await core.network.restoreLeftSince(since), 1);
+	assert.deepEqual(await core.network.activeIds(), [MAIN]);
+	assert.equal(await core.network.getMainId(), MAIN);
+});

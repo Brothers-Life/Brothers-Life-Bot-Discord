@@ -78,6 +78,7 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 
 ### Mises à jour sans coupure (`src/bot.js`, `src/app/leader.js`, `src/bot/gate.js`)
 - Pendant une mise à jour, deux bots sont connectés à Discord ; seul celui qui tient le verrou PostgreSQL `brl_bot_leader` agit. L’autre met les événements en attente (`gate`), ouvre `PORT` quand il est prêt (c’est ce qui dit à webgune d’arrêter l’ancien), puis prend la main. L’ancien laisse dans `settings` `bot.handover` les événements déjà traités et la musique en cours ; le nouveau traite le reste une seule fois.
+- **Mode shard de webgune** (`brl-bot`) : sert à avoir plusieurs exemplaires dont un seul actif, pas à répartir les serveurs. `createBot` efface `SHARDS` / `SHARD_COUNT`, que discord.js lirait tout seul (le 2026-12-25, chaque exemplaire ne voyait qu’un quart des serveurs et notait les autres « partis »). Un départ est confirmé auprès de Discord avant `markLeft`.
 - **Avant le verrou, rien ne doit être écrit ni envoyé** : tout ce qui agit va dans `core.init`, `ready.js` (appelé par `bot.activate()`) ou les tâches.
 - **Migrations compatibles avec la version d’avant** (l’ancien bot tourne encore pendant la migration) : ajouter colonnes et tables, jamais renommer ni supprimer dans la même version.
 - Le bot se déploie depuis la branche `bot`, avancée par la CI (`deploy-bot`) seulement si quelque chose qui le concerne a changé. Ne pas pousser dessus à la main.

@@ -117,6 +117,22 @@ export function createNetwork({ db, audit, now = Date.now }) {
 			return getOrThrow(guild.id);
 		},
 
+		// 2026-12-25: with webgune's shard mode the active copy saw a share of the servers and noted the others as left.
+		// Puts back in the network those noted as left since then and where the bot is.
+		async restoreLeftSince(since) {
+			const rows = await db.prepare(`
+				UPDATE guilds SET status = 'active', updated_at = @at
+				WHERE status = 'removed' AND bot_present = 1 AND joined_network_at IS NOT NULL
+					AND EXISTS (SELECT 1 FROM audit_log a WHERE a.target = guilds.id AND a.action = 'network.bot_left' AND a.at >= @since)
+					AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.target = guilds.id AND a.action = 'network.remove' AND a.at >= @since)
+				RETURNING id, name`).all({ at: now(), since });
+			mainCache = undefined;
+			for (const row of rows) {
+				await audit.record({ actorId: 'system', source: 'system', action: 'network.add', guildId: row.id, target: row.id, details: { name: row.name, reason: 'Remis dans le réseau après une erreur' } });
+			}
+			return rows.length;
+		},
+
 		async activate(actor, id) {
 			requireManage(actor);
 			const guild = await getOrThrow(id);

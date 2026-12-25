@@ -18,6 +18,10 @@ const YOUTUBE_COOKIES_FILE = 'secret:youtube-cookies';
 // The client is created before the core (the core needs the executor);
 // the core is attached afterwards with attachCore().
 export function createBot({ dataDir = path.join(__dirname, '..', '..', 'data'), standby = false } = {}) {
+	// webgune's shard mode runs several copies and gives each one a share of the servers through these variables, which
+	// discord.js reads by itself. Only one copy is active here (src/app/leader.js), the others wait: each must see every server.
+	delete process.env.SHARDS;
+	delete process.env.SHARD_COUNT;
 	const client = new Client({
 		intents: [
 			GatewayIntentBits.Guilds,

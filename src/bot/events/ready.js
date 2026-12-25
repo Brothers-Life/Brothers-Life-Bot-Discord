@@ -7,6 +7,12 @@ import { syncCustomCommands } from '../customCommands.js';
 export const name = Events.ClientReady;
 export const once = true;
 
+// Unknown Guild, Missing Access
+const LEFT_CODES = new Set([10004, 50001]);
+// Servers wrongly noted as left by the shard mode (2026-12-25 01:35 UTC), put back once
+const REPAIR_KEY = 'network.shardRepair';
+const SHARDS_AT = Date.UTC(2026, 11, 25, 1, 35);
+
 // Syncs the servers table with the servers the bot is really in
 export async function execute(client) {
 	const { network } = client.core;
@@ -16,7 +22,16 @@ export async function execute(client) {
 		await network.upsertSeen({ id: guild.id, name: guild.name, icon: guild.iconURL({ size: 64 }) });
 	}
 	for (const guild of await network.list()) {
-		if (guild.botPresent && !client.guilds.cache.has(guild.id)) await network.markLeft(guild.id);
+		if (!guild.botPresent || client.guilds.cache.has(guild.id)) continue;
+		// Asked to Discord first: a server missing from this connection (outage, shard) has not been left
+		const left = await client.guilds.fetch({ guild: guild.id, force: true }).then(() => false, error => LEFT_CODES.has(error.code));
+		if (left) await network.markLeft(guild.id);
+		else logger.warn(`Server ${guild.name} missing from the connection, but the bot is still in it.`);
+	}
+	if (!await client.core.settings.get(REPAIR_KEY)) {
+		const restored = await network.restoreLeftSince(SHARDS_AT);
+		await client.core.settings.set(REPAIR_KEY, { at: Date.now(), restored });
+		if (restored) logger.success(`${restored} server(s) put back in the network.`);
 	}
 
 	// Member roles of the main server decide everyone's ranks: keep them all in cache
