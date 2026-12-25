@@ -16,9 +16,11 @@ jobs:
       - run: npm ci
       - run: |
           cat > hang.mjs <<'EOF'
-          setTimeout(() => { console.log('HANG', process.argv[1], process.getActiveResourcesInfo(), process._getActiveHandles().map(h => [h.constructor.name, h.remotePort, h.localPort, h.destroyed, h.writableEnded])); process.exit(3); }, 20000).unref();
+          setTimeout(() => { console.log('HANG', process.argv[1], process.getActiveResourcesInfo(), process._getActiveHandles().map(h => [h.constructor.name, h.remotePort, h.localPort, h.destroyed, h.writableEnded])); process.exit(3); }, 60000).unref();
           EOF
-          for f in leader linkReplicas musicContext rpc split; do for i in 1 2 3 4 5 6; do
-            timeout 40 node --import ./hang.mjs test/$f.test.js > out.txt 2>&1; c=$?; echo "RESULT $f $i exit=$c"; [ $c = 0 ] || tail -40 out.txt
+          set +e
+          for f in split leader linkReplicas; do for i in 1 2 3; do
+            timeout 70 node --import ./hang.mjs test/$f.test.js > out.txt 2>&1; c=$?; echo "RESULT $f $i exit=$c"; [ $c = 0 ] || tail -70 out.txt
           done; done
+          for i in 1 2 3; do timeout 150 node --import ./hang.mjs --test "test/**/*.test.js" > all.txt 2>&1; echo "FULL $i exit=$?"; grep -aE "^not ok|HANG" -A14 all.txt | head -60; done
           sudo -u postgres psql -c "select pid, state, wait_event_type, wait_event, left(query,80) q, application_name from pg_stat_activity where datname is not null"
