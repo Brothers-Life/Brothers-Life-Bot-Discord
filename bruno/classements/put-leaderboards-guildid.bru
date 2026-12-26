@@ -1,0 +1,38 @@
+meta {
+  name: PUT /leaderboards/:guildId
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/api/leaderboards/:guildId
+  body: json
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+body:json {
+  {
+    "id": 1,
+    "name": "name",
+    "enabled": false,
+    "channelId": null,
+    "config": {}
+  }
+}
+
+docs {
+  Remplacer — `PUT /api/leaderboards/:guildId`
+
+  Permission requise : `leaderboards.manage`
+
+  Corps JSON :
+  - `id` (integer)
+  - `name` (string) — obligatoire
+  - `enabled` (boolean)
+  - `channelId` (null | string)
+  - `config` (object) — obligatoire
+}

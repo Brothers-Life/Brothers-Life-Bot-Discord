@@ -1,0 +1,26 @@
+meta {
+  name: POST /city-life/test
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/city-life/test
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "kind": "crowd"
+  }
+}
+
+docs {
+  Créer / agir — `POST /api/city-life/test`
+
+  Permission requise : `citylife.manage`
+
+  Corps JSON :
+  - `kind` ("crowd" | "away") — obligatoire
+}

@@ -1,0 +1,21 @@
+meta {
+  name: GET /leaderboards/:guildId
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/leaderboards/:guildId
+  body: none
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+docs {
+  Consulter — `GET /api/leaderboards/:guildId`
+
+  Permission requise : `leaderboards.view`
+}

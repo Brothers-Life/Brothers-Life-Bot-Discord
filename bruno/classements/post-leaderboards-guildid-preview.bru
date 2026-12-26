@@ -1,0 +1,25 @@
+meta {
+  name: POST /leaderboards/:guildId/preview
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/leaderboards/:guildId/preview
+  body: json
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+body:json {
+  {}
+}
+
+docs {
+  Créer / agir — `POST /api/leaderboards/:guildId/preview`
+
+  Permission requise : `leaderboards.manage`
+}

@@ -1,0 +1,21 @@
+meta {
+  name: PUT /city-life
+  type: http
+  seq: 2
+}
+
+put {
+  url: {{baseUrl}}/api/city-life
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {}
+}
+
+docs {
+  Remplacer — `PUT /api/city-life`
+
+  Permission requise : `citylife.manage`
+}

@@ -51,6 +51,8 @@ import { createTakeovers } from './takeovers.js';
 import { createAbsences } from './absences.js';
 import { createRoleClaims } from './roleClaims.js';
 import { createBotMessages } from './botMessages.js';
+import { createLeaderboards } from './leaderboards.js';
+import { createCityLife } from './cityLife.js';
 import { createStreams } from './streams.js';
 import { createFeeds } from './feeds.js';
 import { createFivem } from './fivem.js';
@@ -88,6 +90,8 @@ export const BOT_SERVICES = new Set([
 	'members',
 	// One request at a time per member, whether it comes from Discord or the panel
 	'roleClaims',
+	// One change of a ranking at a time; its message is posted by the bot
+	'leaderboards', 'cityLife',
 ]);
 
 // Wires every core service together. `executor` is the only door to Discord:
@@ -163,7 +167,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 	const fivemEvents = createFivemEvents({ db, settings, audit, logs, executor, network, variables, fivem, logger });
 	const memberInsights = createMemberInsights({ db, stats, events });
 	const channelFeatures = createChannelFeatures({ db, network, audit, executor, logger });
-	logs.registerCategory('channelfeatures', 'Salons automatiques (compteur, un mot, message en bas…)');
+	logs.registerCategory('channelfeatures', 'Salons automatiques (mini-jeux, compteur, un mot, message en bas…)');
 	const verification = createVerification({ db, network, audit, settings, executor, logs, onboarding, logger });
 	const embedBuilder = createEmbedBuilder({ db, network, audit, executor });
 	logs.registerCategory('embeds', 'Créateur d’embeds (messages postés, modifiés)');
@@ -184,6 +188,11 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 		},
 	} });
 	const fivemRoles = createFivemRoles({ fivemData, settings, executor, network, audit, logs, logger });
+	const leaderboards = createLeaderboards({ db, network, audit, executor, members, mirror: fivemMirror, notify: async n => core.notifications?.push(n), logger });
+	logs.registerCategory('leaderboards', 'Classements et concours (réglages, résultats)');
+	// The bot reads the servers of the game every minute: the API asks it
+	const cityLife = createCityLife({ db, settings, network, audit, executor, members, mirror: fivemMirror, sanctions, absences, fivem, variables, logger });
+	logs.registerCategory('citylife', 'Vie de la ville (annonces de monde, messages aux absents)');
 	const gameSanctions = createGameSanctionsLog({ fivemData, settings, logs, logger });
 	// Notifications are created later in this function: looked up when a purchase comes in
 	const tebex = createTebex({ db, network, audit, executor, settings, logs, variables, fivemData, notify: n => core.notifications?.push(n).catch(error => logger.warn('Notification failed:', error?.message)), fetchImpl, logger });
@@ -246,7 +255,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 		await network.replay(entry);
 	}
 
-	const core = { db, config, executor, cache, files, variables, settings, audit, network, ranks, logs, sessions, apiKeys, sanctions, sanctionTemplates, music, memberInsights, channelFeatures, verification, embedBuilder, appeals, channelSchedules, archives, meetings, fivemMirror, fivemData, fivemRoles, gameSanctions, restrictions, moderation, events, automod, staffSync, members, tickets, permissionSync, roleImport, announcements, uploads, onboarding, antiraid, stats, voiceRooms, liveMessages, changelog, polls, giveaways, feedback, recruitment, formChats, takeovers, absences, streams, fivem, dms, templates, customCommands, backups, staffActivity, rpEvents, antinuke, fivemEvents, feeds, tebex, serverLinks, invites, roleClaims, botMessages };
+	const core = { db, config, executor, cache, files, variables, settings, audit, network, ranks, logs, sessions, apiKeys, sanctions, sanctionTemplates, music, memberInsights, channelFeatures, verification, embedBuilder, appeals, channelSchedules, archives, meetings, fivemMirror, fivemData, fivemRoles, gameSanctions, restrictions, moderation, events, automod, staffSync, members, tickets, permissionSync, roleImport, announcements, uploads, onboarding, antiraid, stats, voiceRooms, liveMessages, changelog, polls, giveaways, feedback, recruitment, formChats, takeovers, absences, streams, fivem, dms, templates, customCommands, backups, staffActivity, rpEvents, antinuke, fivemEvents, feeds, tebex, serverLinks, invites, roleClaims, botMessages, leaderboards, cityLife };
 	// FiveM telemetry (bl_telemetry): every process works on the database itself, the API takes the batches
 	core.telemetry = createTelemetry({ db, settings, logs, audit, config, logger, fetchImpl, notifications: () => core.notifications, usedPct: () => core.storage.usedPct() });
 	for (const name of BOT_SERVICES) core[name] = shared(name, core[name]);
@@ -255,6 +264,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 	// Panel notification center: other features call core.notifications.push({ permission, title, body, url, guildId })
 	core.notifications = createNotifications({ db });
 	core.notifications.registerType('invite_contest', { label: 'Concours d’invitations terminés', permission: 'invites.manage' });
+	core.notifications.registerType('leaderboard', { label: 'Classements terminés, lots à remettre', permission: 'leaderboards.manage' });
 	core.notifications.registerType('role_claim', { label: 'Demandes de rôle à traiter', permission: 'roleclaims.review' });
 	attachNotificationSources({ notifications: core.notifications, audit, tickets, network, executor, logger });
 	// Public page (no login); the maintenance block shows only when a fivemEvents service exists

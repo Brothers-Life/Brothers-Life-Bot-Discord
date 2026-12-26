@@ -18,6 +18,13 @@ export function startTasks({ core, every }) {
 		every(10 * 60_000, () => core.serverLinks.tick(), 'Server links failed'),
 		// Invitation ranking: contests starting or ending, monthly winners, departures missed
 		every(60_000, () => core.invites.tick(), 'Invitation ranking failed'),
+		// Rankings: messages, end of the rounds, rewards
+		every(60_000, () => core.leaderboards.tick(), 'Rankings failed'),
+		// Channel games: hints, unanswered questions, parcels
+		every(60_000, () => core.channelFeatures.tick(), 'Channel games failed'),
+		// People in town to announce, message to the players away who asked for it
+		every(60_000, () => core.cityLife.tick('crowd'), 'City life failed', 'warn'),
+		every(10 * 60_000, () => core.cityLife.tick('away'), 'Messages to absent players failed', 'warn'),
 		// Scheduled polls to open, open polls reaching their end
 		every(30_000, () => core.polls.tick(), 'Polls failed'),
 		// Giveaways to open, to draw, unclaimed prizes to reroll

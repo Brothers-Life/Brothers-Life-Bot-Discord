@@ -25,6 +25,7 @@ import { Route as AuthenticatedBotMessagesRouteImport } from './routes/_authenti
 import { Route as AuthenticatedChangelogRouteImport } from './routes/_authenticated/changelog'
 import { Route as AuthenticatedChannelFeaturesRouteImport } from './routes/_authenticated/channel-features'
 import { Route as AuthenticatedChannelSchedulesRouteImport } from './routes/_authenticated/channel-schedules'
+import { Route as AuthenticatedCityLifeRouteImport } from './routes/_authenticated/city-life'
 import { Route as AuthenticatedCommandsRouteImport } from './routes/_authenticated/commands'
 import { Route as AuthenticatedConsoleRouteImport } from './routes/_authenticated/console'
 import { Route as AuthenticatedCustomCommandsRouteImport } from './routes/_authenticated/custom-commands'
@@ -38,6 +39,7 @@ import { Route as AuthenticatedFivemEventsRouteImport } from './routes/_authenti
 import { Route as AuthenticatedFivemPlayersRouteImport } from './routes/_authenticated/fivem-players'
 import { Route as AuthenticatedGiveawaysRouteImport } from './routes/_authenticated/giveaways'
 import { Route as AuthenticatedInvitesRouteImport } from './routes/_authenticated/invites'
+import { Route as AuthenticatedLeaderboardsRouteImport } from './routes/_authenticated/leaderboards'
 import { Route as AuthenticatedLogsRouteImport } from './routes/_authenticated/logs'
 import { Route as AuthenticatedMediaRouteImport } from './routes/_authenticated/media'
 import { Route as AuthenticatedMeetingsRouteImport } from './routes/_authenticated/meetings'
@@ -178,6 +180,11 @@ const AuthenticatedChannelSchedulesRoute =
     path: '/channel-schedules',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedCityLifeRoute = AuthenticatedCityLifeRouteImport.update({
+  id: '/city-life',
+  path: '/city-life',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedCommandsRoute = AuthenticatedCommandsRouteImport.update({
   id: '/commands',
   path: '/commands',
@@ -246,6 +253,12 @@ const AuthenticatedInvitesRoute = AuthenticatedInvitesRouteImport.update({
   path: '/invites',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedLeaderboardsRoute =
+  AuthenticatedLeaderboardsRouteImport.update({
+    id: '/leaderboards',
+    path: '/leaderboards',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedLogsRoute = AuthenticatedLogsRouteImport.update({
   id: '/logs',
   path: '/logs',
@@ -578,6 +591,7 @@ export interface FileRoutesByFullPath {
   '/changelog': typeof AuthenticatedChangelogRoute
   '/channel-features': typeof AuthenticatedChannelFeaturesRoute
   '/channel-schedules': typeof AuthenticatedChannelSchedulesRoute
+  '/city-life': typeof AuthenticatedCityLifeRoute
   '/commands': typeof AuthenticatedCommandsRoute
   '/console': typeof AuthenticatedConsoleRoute
   '/custom-commands': typeof AuthenticatedCustomCommandsRoute
@@ -591,6 +605,7 @@ export interface FileRoutesByFullPath {
   '/fivem-players': typeof AuthenticatedFivemPlayersRoute
   '/giveaways': typeof AuthenticatedGiveawaysRoute
   '/invites': typeof AuthenticatedInvitesRoute
+  '/leaderboards': typeof AuthenticatedLeaderboardsRoute
   '/logs': typeof AuthenticatedLogsRoute
   '/media': typeof AuthenticatedMediaRoute
   '/meetings': typeof AuthenticatedMeetingsRoute
@@ -664,6 +679,7 @@ export interface FileRoutesByTo {
   '/changelog': typeof AuthenticatedChangelogRoute
   '/channel-features': typeof AuthenticatedChannelFeaturesRoute
   '/channel-schedules': typeof AuthenticatedChannelSchedulesRoute
+  '/city-life': typeof AuthenticatedCityLifeRoute
   '/commands': typeof AuthenticatedCommandsRoute
   '/console': typeof AuthenticatedConsoleRoute
   '/custom-commands': typeof AuthenticatedCustomCommandsRoute
@@ -677,6 +693,7 @@ export interface FileRoutesByTo {
   '/fivem-players': typeof AuthenticatedFivemPlayersRoute
   '/giveaways': typeof AuthenticatedGiveawaysRoute
   '/invites': typeof AuthenticatedInvitesRoute
+  '/leaderboards': typeof AuthenticatedLeaderboardsRoute
   '/logs': typeof AuthenticatedLogsRoute
   '/media': typeof AuthenticatedMediaRoute
   '/meetings': typeof AuthenticatedMeetingsRoute
@@ -753,6 +770,7 @@ export interface FileRoutesById {
   '/_authenticated/changelog': typeof AuthenticatedChangelogRoute
   '/_authenticated/channel-features': typeof AuthenticatedChannelFeaturesRoute
   '/_authenticated/channel-schedules': typeof AuthenticatedChannelSchedulesRoute
+  '/_authenticated/city-life': typeof AuthenticatedCityLifeRoute
   '/_authenticated/commands': typeof AuthenticatedCommandsRoute
   '/_authenticated/console': typeof AuthenticatedConsoleRoute
   '/_authenticated/custom-commands': typeof AuthenticatedCustomCommandsRoute
@@ -766,6 +784,7 @@ export interface FileRoutesById {
   '/_authenticated/fivem-players': typeof AuthenticatedFivemPlayersRoute
   '/_authenticated/giveaways': typeof AuthenticatedGiveawaysRoute
   '/_authenticated/invites': typeof AuthenticatedInvitesRoute
+  '/_authenticated/leaderboards': typeof AuthenticatedLeaderboardsRoute
   '/_authenticated/logs': typeof AuthenticatedLogsRoute
   '/_authenticated/media': typeof AuthenticatedMediaRoute
   '/_authenticated/meetings': typeof AuthenticatedMeetingsRoute
@@ -843,6 +862,7 @@ export interface FileRouteTypes {
     | '/changelog'
     | '/channel-features'
     | '/channel-schedules'
+    | '/city-life'
     | '/commands'
     | '/console'
     | '/custom-commands'
@@ -856,6 +876,7 @@ export interface FileRouteTypes {
     | '/fivem-players'
     | '/giveaways'
     | '/invites'
+    | '/leaderboards'
     | '/logs'
     | '/media'
     | '/meetings'
@@ -929,6 +950,7 @@ export interface FileRouteTypes {
     | '/changelog'
     | '/channel-features'
     | '/channel-schedules'
+    | '/city-life'
     | '/commands'
     | '/console'
     | '/custom-commands'
@@ -942,6 +964,7 @@ export interface FileRouteTypes {
     | '/fivem-players'
     | '/giveaways'
     | '/invites'
+    | '/leaderboards'
     | '/logs'
     | '/media'
     | '/meetings'
@@ -1017,6 +1040,7 @@ export interface FileRouteTypes {
     | '/_authenticated/changelog'
     | '/_authenticated/channel-features'
     | '/_authenticated/channel-schedules'
+    | '/_authenticated/city-life'
     | '/_authenticated/commands'
     | '/_authenticated/console'
     | '/_authenticated/custom-commands'
@@ -1030,6 +1054,7 @@ export interface FileRouteTypes {
     | '/_authenticated/fivem-players'
     | '/_authenticated/giveaways'
     | '/_authenticated/invites'
+    | '/_authenticated/leaderboards'
     | '/_authenticated/logs'
     | '/_authenticated/media'
     | '/_authenticated/meetings'
@@ -1210,6 +1235,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedChannelSchedulesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/city-life': {
+      id: '/_authenticated/city-life'
+      path: '/city-life'
+      fullPath: '/city-life'
+      preLoaderRoute: typeof AuthenticatedCityLifeRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/commands': {
       id: '/_authenticated/commands'
       path: '/commands'
@@ -1299,6 +1331,13 @@ declare module '@tanstack/react-router' {
       path: '/invites'
       fullPath: '/invites'
       preLoaderRoute: typeof AuthenticatedInvitesRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/leaderboards': {
+      id: '/_authenticated/leaderboards'
+      path: '/leaderboards'
+      fullPath: '/leaderboards'
+      preLoaderRoute: typeof AuthenticatedLeaderboardsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/logs': {
@@ -1716,6 +1755,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedChangelogRoute: typeof AuthenticatedChangelogRoute
   AuthenticatedChannelFeaturesRoute: typeof AuthenticatedChannelFeaturesRoute
   AuthenticatedChannelSchedulesRoute: typeof AuthenticatedChannelSchedulesRoute
+  AuthenticatedCityLifeRoute: typeof AuthenticatedCityLifeRoute
   AuthenticatedCommandsRoute: typeof AuthenticatedCommandsRoute
   AuthenticatedConsoleRoute: typeof AuthenticatedConsoleRoute
   AuthenticatedCustomCommandsRoute: typeof AuthenticatedCustomCommandsRoute
@@ -1729,6 +1769,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedFivemPlayersRoute: typeof AuthenticatedFivemPlayersRoute
   AuthenticatedGiveawaysRoute: typeof AuthenticatedGiveawaysRoute
   AuthenticatedInvitesRoute: typeof AuthenticatedInvitesRoute
+  AuthenticatedLeaderboardsRoute: typeof AuthenticatedLeaderboardsRoute
   AuthenticatedLogsRoute: typeof AuthenticatedLogsRoute
   AuthenticatedMediaRoute: typeof AuthenticatedMediaRoute
   AuthenticatedMeetingsRoute: typeof AuthenticatedMeetingsRoute
@@ -1802,6 +1843,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedChangelogRoute: AuthenticatedChangelogRoute,
   AuthenticatedChannelFeaturesRoute: AuthenticatedChannelFeaturesRoute,
   AuthenticatedChannelSchedulesRoute: AuthenticatedChannelSchedulesRoute,
+  AuthenticatedCityLifeRoute: AuthenticatedCityLifeRoute,
   AuthenticatedCommandsRoute: AuthenticatedCommandsRoute,
   AuthenticatedConsoleRoute: AuthenticatedConsoleRoute,
   AuthenticatedCustomCommandsRoute: AuthenticatedCustomCommandsRoute,
@@ -1815,6 +1857,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedFivemPlayersRoute: AuthenticatedFivemPlayersRoute,
   AuthenticatedGiveawaysRoute: AuthenticatedGiveawaysRoute,
   AuthenticatedInvitesRoute: AuthenticatedInvitesRoute,
+  AuthenticatedLeaderboardsRoute: AuthenticatedLeaderboardsRoute,
   AuthenticatedLogsRoute: AuthenticatedLogsRoute,
   AuthenticatedMediaRoute: AuthenticatedMediaRoute,
   AuthenticatedMeetingsRoute: AuthenticatedMeetingsRoute,

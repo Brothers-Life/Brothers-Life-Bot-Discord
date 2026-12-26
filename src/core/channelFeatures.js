@@ -1,9 +1,11 @@
 import { definePermission } from './permissions.js';
 import { ForbiddenError, NotFoundError, ValidationError } from './errors.js';
 import { normalizePayload } from './announcements.js';
+import { createChannelGames, GAMES, normalizeGame } from './channelGames.js';
+import { dayOf } from './stats.js';
 
 definePermission('channelfeatures.view', { label: 'Voir les salons automatiques', category: 'Salons automatiques' });
-definePermission('channelfeatures.manage', { label: 'Configurer les salons automatiques (compteur, un mot, message épinglé, publication auto, média)', category: 'Salons automatiques' });
+definePermission('channelfeatures.manage', { label: 'Configurer les salons automatiques (jeux, compteur, un mot, message épinglé, publication auto, média)', category: 'Salons automatiques' });
 
 export const KINDS = {
 	counting: 'Compteur',
@@ -11,7 +13,10 @@ export const KINDS = {
 	sticky: 'Message toujours en bas',
 	autopublish: 'Publication automatique',
 	mediaonly: 'Images et vidéos uniquement',
+	...GAMES,
 };
+// Those that take the whole channel: one at a time. The parcel falls in any channel, next to the rest
+const EXCLUSIVE = ['counting', 'oneword', 'mediaonly', ...Object.keys(GAMES).filter(kind => kind !== 'drop')];
 const SNOWFLAKE = /^\d{17,20}$/;
 const SENTENCE_END = /[.!?…]$/;
 const LINK = /https?:\/\/\S+/i;
@@ -35,13 +40,17 @@ function normalizeConfig(kind, input = {}) {
 	};
 	case 'autopublish': return { onlyBots: Boolean(input.onlyBots) };
 	case 'mediaonly': return { allowLinks: input.allowLinks !== false, notice: input.notice !== false };
-	default: throw new ValidationError('Type de salon inconnu.');
+	default: {
+		const game = normalizeGame(kind, input);
+		if (!game) throw new ValidationError('Type de salon inconnu.');
+		return game;
+	}
 	}
 }
 
 // Channels with an automatic behaviour. The bot hands every guild message to onMessage();
 // the decisions are taken here, the executor reacts, deletes, sends or publishes.
-export function createChannelFeatures({ db, network, audit, executor, logger = console, now = Date.now }) {
+export function createChannelFeatures({ db, network, audit, executor, logger = console, now = Date.now, random = Math.random }) {
 	const q = {
 		all: db.prepare('SELECT * FROM channel_features ORDER BY created_at, channel_id, kind'),
 		byGuild: db.prepare('SELECT * FROM channel_features WHERE guild_id = ? ORDER BY kind, channel_id'),
@@ -52,6 +61,12 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 		`),
 		state: db.prepare('UPDATE channel_features SET state = ? WHERE channel_id = ? AND kind = ?'),
 		remove: db.prepare('DELETE FROM channel_features WHERE channel_id = ? AND kind = ?'),
+		score: db.prepare(`
+			INSERT INTO channel_game_scores (guild_id, user_id, day, game, points, wins) VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT (guild_id, user_id, day, game) DO UPDATE SET points = channel_game_scores.points + EXCLUDED.points, wins = channel_game_scores.wins + EXCLUDED.wins
+		`),
+		board: db.prepare('SELECT user_id AS "userId", SUM(points) AS points, SUM(wins) AS wins FROM channel_game_scores WHERE guild_id = ? AND day >= ? GROUP BY user_id ORDER BY points DESC, user_id'),
+		days: db.prepare('SELECT DISTINCT day FROM channel_game_scores WHERE guild_id = ? AND user_id = ? ORDER BY day DESC LIMIT 400'),
 	};
 	const toFeature = row => row && ({ channelId: row.channel_id, guildId: row.guild_id, kind: row.kind, config: JSON.parse(row.config), state: JSON.parse(row.state), updatedAt: row.updated_at });
 
@@ -73,7 +88,6 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 	async function features(channelId) {
 		return (await load()).get(channelId) ?? [];
 	}
-	const reload = () => { cache = null; };
 	// The state lives in memory (changed synchronously for each message, so counting stays right when messages
 	// are handled at the same time); writes of one feature are queued so they reach the database in order,
 	// each one writing the latest state.
@@ -88,6 +102,10 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 		return write;
 	}
 
+	// Points of the games, by day: shown by /jeux and usable in the rankings
+	const score = (f, userId, points, won = false) => q.score.run(f.guildId, userId, dayOf(now()), f.kind, points, won ? 1 : 0).catch(error => logger.warn('Game points not saved:', error.message));
+	const games = createChannelGames({ executor, save, score, logger, now, random });
+
 	const notice = (channelId, text) => executor.sendTemporary(channelId, text, NOTICE_MS).catch(() => undefined);
 	const remove = (m) => executor.deleteMessage(m.channelId, m.messageId).catch(() => undefined);
 	const stickyTimers = new Map();
@@ -100,6 +118,7 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 	}
 
 	const handlers = {
+		...games.handlers,
 		async counting(f, m) {
 			const match = /^(\d{1,12})(?:\s|$)/.exec(m.content.trim());
 			if (!match) {
@@ -112,6 +131,7 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 			if (value === expected && !twice) {
 				Object.assign(f.state, { count: value, lastUserId: m.authorId, lastMessageId: m.messageId, best: Math.max(f.state.best ?? 0, value) });
 				await save(f);
+				await score(f, m.authorId, value % 100 === 0 ? 10 : 1);
 				await executor.react(m.channelId, m.messageId, value % 100 === 0 ? '💯' : '✅').catch(() => undefined);
 				return;
 			}
@@ -144,6 +164,7 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 				const sentences = (f.state.sentences ?? 0) + 1;
 				Object.assign(f.state, { words: [], authors: [], lastUserId: null, sentences });
 				await save(f);
+				await score(f, m.authorId, 1);
 				const text = words.join(' ');
 				await executor.sendMessage(m.channelId, {
 					payload: { content: '', embed: { enabled: true, title: `📜 Phrase n°${sentences}`, description: `« ${text.charAt(0).toUpperCase()}${text.slice(1)} »`.slice(0, 4000), color: '#ff9628', footerText: `${words.length} mots · ${authors.length} participant${authors.length > 1 ? 's' : ''}`, fields: [] } },
@@ -153,6 +174,7 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 			}
 			Object.assign(f.state, { words, authors, lastUserId: m.authorId });
 			await save(f);
+			await score(f, m.authorId, 1);
 		},
 
 		// Brought back to the bottom a few seconds after the conversation calms down
@@ -184,11 +206,39 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 		},
 	};
 
+	// The word, the number or the answer to find stays with the bot
+	const visible = f => ({ ...f, state: Object.fromEntries(Object.entries(f.state).filter(([key]) => !['secret', 'used', 'recent'].includes(key))) });
+
 	const service = {
 		kinds: KINDS,
 
+		// Every minute: hints, unanswered questions, parcels to drop
+		async tick() {
+			await games.tick([...(await load()).values()].flat().filter(f => GAMES[f.kind]));
+		},
+
+		// For /jeux: this week and since the start, days played in a row, where to play
+		async scoreboard(guildId, userId) {
+			const today = dayOf(now());
+			const back = n => new Date(Date.parse(`${today}T12:00:00Z`) - n * 86_400_000).toISOString().slice(0, 10);
+			const monday = back((new Date(`${today}T12:00:00Z`).getUTCDay() + 6) % 7);
+			const [week, all, days] = await Promise.all([q.board.all(guildId, monday), q.board.all(guildId, ''), q.days.all(guildId, userId)]);
+			const played = new Set(days.map(d => d.day));
+			let streak = 0;
+			// Today not played yet does not break the series
+			for (let i = played.has(today) ? 0 : 1; played.has(back(i)); i++) streak++;
+			const mine = (rows) => {
+				const i = rows.findIndex(r => r.userId === userId);
+				return i < 0 ? null : { ...rows[i], rank: i + 1 };
+			};
+			return {
+				top: week.slice(0, 10), week: mine(week), all: mine(all), streak, playedToday: played.has(today),
+				channels: (await q.byGuild.all(guildId)).map(toFeature).filter(f => GAMES[f.kind] || f.kind === 'counting' || f.kind === 'oneword').map(f => ({ channelId: f.channelId, label: KINDS[f.kind] })),
+			};
+		},
+
 		async list(guildId) {
-			return (await q.byGuild.all(guildId)).map(toFeature);
+			return (await q.byGuild.all(guildId)).map(toFeature).map(visible);
 		},
 
 		async set(actor, { guildId, channelId, kind, config = {} }) {
@@ -200,15 +250,19 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 			if (!channel) throw new ValidationError('Ce salon n’existe pas sur ce serveur.');
 			if (kind === 'autopublish' && !channel.announcement) throw new ValidationError('La publication automatique ne marche que dans un salon d’annonces.');
 			const others = (await features(channelId)).map(f => f.kind);
-			const games = ['counting', 'oneword', 'mediaonly'];
-			if (games.includes(kind) && others.some(k => games.includes(k) && k !== kind)) throw new ValidationError('Ce salon a déjà un autre jeu ou une autre règle (compteur, un mot, média).');
+			if (EXCLUSIVE.includes(kind) && others.some(k => EXCLUSIVE.includes(k) && k !== kind)) throw new ValidationError('Ce salon a déjà un autre jeu ou une autre règle (compteur, un mot, média).');
 			const normalized = normalizeConfig(kind, config);
 			await q.upsert.run({ channelId, guildId, kind, config: JSON.stringify(normalized), at: now() });
-			reload();
+			// The game in progress stays in memory: read again from the database, it could lose what is being written
+			const map = await load();
+			const known = map.get(channelId)?.find(f => f.kind === kind);
+			if (known) Object.assign(known, { config: normalized, updatedAt: now() });
+			else map.set(channelId, [...(map.get(channelId) ?? []), toFeature(await q.get.get(channelId, kind))]);
 			await audit.record({ actorId: actor.id, source: actor.source ?? 'panel', action: 'channelfeatures.set', guildId, target: channelId, details: { salon: `<#${channelId}>`, type: KINDS[kind] } });
 			const feature = (await features(channelId)).find(f => f.kind === kind);
 			if (kind === 'sticky') await postSticky(feature).catch(error => { throw new ValidationError(`Message impossible à poster : ${error.message}`); });
-			return feature;
+			if (GAMES[kind]) await Promise.resolve(games.start(feature)).catch((error) => { throw new ValidationError(`Le jeu n’a pas pu démarrer : ${error.message}`); });
+			return visible(feature);
 		},
 
 		// Counting: start again from a number (after a mistake of the bot, a raid...)
@@ -226,7 +280,8 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 			const row = toFeature(await q.get.get(channelId, kind));
 			if (!row) throw new NotFoundError('Ce salon n’a pas ce réglage.');
 			await q.remove.run(channelId, kind);
-			reload();
+			const map = await load();
+			map.set(channelId, (map.get(channelId) ?? []).filter(f => f.kind !== kind));
 			clearTimeout(stickyTimers.get(channelId));
 			if (kind === 'sticky' && row.state.messageId) await executor.deleteMessage(channelId, row.state.messageId).catch(() => undefined);
 			await audit.record({ actorId: actor.id, source: actor.source ?? 'panel', action: 'channelfeatures.remove', guildId: row.guildId, target: channelId, details: { salon: `<#${channelId}>`, type: KINDS[kind] } });

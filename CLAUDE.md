@@ -81,6 +81,20 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 - Rôles dangereux, liés à un rang ou au-dessus du bot : toujours refusés, même au propriétaire. Une demande est décidée une seule fois, jamais par son auteur ; les `reviewerRoleIds` ne comptent que sur le serveur du salon des demandes.
 - `prepare` passe avant toute réponse Discord : une modale ne peut plus s’ouvrir après un `defer`.
 
+### Classements et concours (`src/core/leaderboards.js`, `leaderboardMetrics.js`, page `/leaderboards`, `/classement`, composant `lb:`)
+- 25 classements par serveur (`leaderboards`, `leaderboard_rounds`, migration 026) : joueurs, groupes ou entreprises, 1 à 10 données avec un poids, manche par jour, semaine, mois, depuis toujours ou concours daté. Les manches changent à **6 h (Paris)**, comme les statistiques du jeu (`bl_lb_values`, périodes `all`, `mAAAAMM`, `wAAAAMMJJ`), et sont closes 10 min après (retard du miroir).
+- Une donnée a un `how` : `window` (événements datés), `days`, `period` (compté par le jeu), `state` (total du moment). Quand la période ne peut pas être relue après coup, les totaux du début sont gardés dans `baseline` (`needsBaseline`). Changer ce qui est compté relance la manche.
+- Donnée du jeu : `fivemdata.view` exigé à l’enregistrement, fortune : `fivemdata.economy`. **Les kills n’y sont pas, exprès** (ça pousserait au RDM ; le gunfight du jeu y est).
+- Récompenses : rôle par place, porté jusqu’au résultat suivant ; paliers (rôle dès un score atteint). Clé d’un joueur : son id Discord, sinon `u<userid>`.
+
+### Mini-jeux de salon (`src/core/channelGames.js`, branché dans `channelFeatures.js`, `/jeux`)
+- Chaîne de mots, nombre mystère, pendu, mot mélangé, quiz (questions du bot et du panel), colis surprise (dans n’importe quel salon, à côté d’une conversation). Points par jour dans `channel_game_scores`, compteur et « un mot » compris, utilisables dans les classements.
+- L’état change **avant** le premier `await` (deux bonnes réponses en même temps : un seul gagnant). Ce qu’il faut trouver est dans `state.secret`, jamais envoyé au panel. Rien n’avance dans un salon où personne n’écrit.
+
+### Vie de la ville (`src/core/cityLife.js`, page `/city-life`, composant `cb:`), éteinte par défaut
+- Annonce « il y a du monde » au-dessus d’un seuil de joueurs : une fois, puis il faut repasser sous 80 % du seuil et attendre le délai.
+- Message privé aux absents : **uniquement** ceux qui ont pris le rôle de consentement (la Developer Policy de Discord interdit d’écrire à quelqu’un sans son accord explicite), une fois par absence, jamais aux bannis ni aux absences déclarées.
+
 ### Messages du bot (`src/core/botMessages.js`, `src/bot/messageEditor.js`, page `/bot-messages`)
 - N’importe quel message du bot, par son lien ou en parcourant les salons (100 derniers messages de chaque salon hors salons de logs, plus loin salon par salon). Permission `botmessages.manage`. Version d’avant gardée (`bot_message_edits`, 10 par message, migration 025).
 - Les boutons et menus gardent leur `customId` ; une image jointe repart en `attachment://` (sinon elle s’affiche en double) ; aucun ping à la modification.

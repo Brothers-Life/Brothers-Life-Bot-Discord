@@ -580,6 +580,18 @@ export function createFakeExecutor() {
 			}
 			return { categoryId: '889999999999999999', channels: out, createdCount };
 		},
+		// Rankings, and messages to the players away from the game
+		leaderboardMessages: [],
+		async upsertLeaderboard(channelId, messageId, view) {
+			if (this.failOn.has(channelId)) throw new Error('Missing Access');
+			this.leaderboardMessages.push({ channelId, messageId, view });
+			return messageId ?? String(862000000000000000n + BigInt(this.leaderboardMessages.length));
+		},
+		awayDMs: [],
+		async sendAwayDM(userId, payload, id) {
+			if (this.dmsClosed.has(userId)) throw new Error('Cannot send messages to this user');
+			this.awayDMs.push({ userId, payload, id });
+		},
 		// Roles to claim
 		rolePanels: [],
 		async publishRolePanel(channelId, messageId, panel) {

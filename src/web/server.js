@@ -32,6 +32,8 @@ import { registerMessageRoutes } from './routes/messages.js';
 import { registerServerLinkRoutes } from './routes/serverLinks.js';
 import { registerInviteRoutes } from './routes/invites.js';
 import { registerRoleClaimRoutes } from './routes/roleClaims.js';
+import { registerLeaderboardRoutes } from './routes/leaderboards.js';
+import { registerCityLifeRoutes } from './routes/cityLife.js';
 import { registerPollRoutes } from './routes/polls.js';
 import { registerGiveawayRoutes } from './routes/giveaways.js';
 import { registerFeedbackRoutes } from './routes/feedback.js';
@@ -129,6 +131,8 @@ export async function createWebServer({ config, core, runtime, consoleLog, versi
 	registerServerLinkRoutes(app, { core });
 	registerInviteRoutes(app, { core });
 	registerRoleClaimRoutes(app, { core });
+	registerLeaderboardRoutes(app, { core });
+	registerCityLifeRoutes(app, { core });
 	registerPollRoutes(app, { core });
 	registerGiveawayRoutes(app, { core });
 	registerFeedbackRoutes(app, { core });

@@ -37,6 +37,8 @@ export const COMMANDS = [
 	{ name: 'sondage', category: 'Communauté', description: 'Créer un sondage rapide, fermer un sondage', permissions: ['polls.manage'] },
 	{ name: 'giveaway', category: 'Communauté', description: 'Lancer, finir, relancer un giveaway, voir ceux en cours', permissions: ['giveaways.manage'] },
 	{ name: 'invitation', category: 'Communauté', description: 'Ton lien d’invitation perso, ton score et le classement des inviteurs', permissions: [] },
+	{ name: 'classement', category: 'Communauté', description: 'Les classements et concours en cours, ta place et l’écart avec celui de devant', permissions: [] },
+	{ name: 'jeux', category: 'Communauté', description: 'Les mini-jeux du serveur, tes points, ta série de jours et les meilleurs de la semaine', permissions: [] },
 	{ name: 'proposer', category: 'Communauté', description: 'Faire une suggestion (boîtes à suggestions)', permissions: [] },
 	{ name: 'bug', category: 'Communauté', description: 'Signaler un bug (boîtes de bugs, y compris les bugs internes du staff)', permissions: [] },
 	{ name: 'candidature', category: 'Staff', description: 'Postuler dans le staff', permissions: [] },

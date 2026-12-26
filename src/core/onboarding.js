@@ -44,7 +44,7 @@ const DEFAULT_MESSAGES = {
 	leave: { content: '**{user.name}** a quitté le serveur.', embed: { enabled: false } },
 	boost: { content: 'Merci {user} pour le boost ! Le serveur a maintenant {boosts} boosts.', embed: { enabled: false } },
 	boostEnd: { content: '{user.name} ne boost plus le serveur.', embed: { enabled: false } },
-	dm: { content: 'Bienvenue sur **{server}** ! Pense à lire le règlement.', embed: { enabled: false } },
+	dm: { content: 'Bienvenue sur **{server}**, {user} ! Trois étapes pour nous rejoindre en ville :\n\n**1.** Lis et accepte le règlement sur le serveur.\n**2.** Relie ton compte Discord à FiveM et prépare ton personnage : un nom, un prénom, une histoire.\n**3.** Lance FiveM, appuie sur F8 et écris `connect cfx.re/join/gaab48q`\n\nUne question ? Ouvre un ticket, on te répond.', embed: { enabled: false } },
 	rules: {
 		content: '',
 		embed: { enabled: true, title: 'Règlement', description: '1. Respecte tout le monde.\n2. Pas de spam ni de publicité.\n3. Suis les consignes du staff.', color: '#d6a249' },

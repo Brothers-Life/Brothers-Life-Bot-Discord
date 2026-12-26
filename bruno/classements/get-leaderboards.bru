@@ -1,0 +1,17 @@
+meta {
+  name: GET /leaderboards
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/leaderboards
+  body: none
+  auth: inherit
+}
+
+docs {
+  Consulter — `GET /api/leaderboards`
+
+  Permission requise : `leaderboards.view`
+}

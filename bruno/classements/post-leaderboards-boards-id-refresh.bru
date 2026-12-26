@@ -1,0 +1,21 @@
+meta {
+  name: POST /leaderboards/boards/:id/refresh
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/api/leaderboards/boards/:id/refresh
+  body: none
+  auth: inherit
+}
+
+params:path {
+  id: 
+}
+
+docs {
+  Créer / agir — `POST /api/leaderboards/boards/:id/refresh`
+
+  Permission requise : `leaderboards.manage`
+}

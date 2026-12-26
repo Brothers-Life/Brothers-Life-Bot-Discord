@@ -23,6 +23,7 @@ const OWNERS = [
 	{ sql: 'SELECT 1 FROM feedback_boxes WHERE panel_message_id = @id UNION ALL SELECT 1 FROM feedback_items WHERE message_id = @id', label: 'Suggestions et bugs', url: '/feedback' },
 	{ sql: 'SELECT 1 FROM recruit_positions WHERE panel_message_id = @id UNION ALL SELECT 1 FROM recruit_applications WHERE review_message_id = @id', label: 'Recrutement', url: '/recruitment' },
 	{ sql: 'SELECT 1 FROM role_panels WHERE message_id = @id UNION ALL SELECT 1 FROM role_claims WHERE review_message_id = @id', label: 'Rôles à réclamer', url: '/role-claims' },
+	{ sql: 'SELECT 1 FROM leaderboards WHERE message_id = @id', label: 'Classements', url: '/leaderboards' },
 	{ sql: 'SELECT 1 FROM fivem_status_messages WHERE message_id = @id', label: 'FiveM · Statut', url: '/fivem' },
 	{ sql: 'SELECT 1 FROM meetings WHERE message_id = @id', label: 'Réunions', url: '/meetings' },
 	{ sql: 'SELECT 1 FROM absences WHERE review_message_id = @id', label: 'Absences', url: '/absences' },

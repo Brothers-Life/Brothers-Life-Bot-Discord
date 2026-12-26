@@ -1,0 +1,21 @@
+meta {
+  name: POST /leaderboards/boards/:id/end
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/leaderboards/boards/:id/end
+  body: none
+  auth: inherit
+}
+
+params:path {
+  id: 
+}
+
+docs {
+  Créer / agir — `POST /api/leaderboards/boards/:id/end`
+
+  Permission requise : `leaderboards.manage`
+}

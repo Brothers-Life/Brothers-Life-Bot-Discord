@@ -1,0 +1,21 @@
+meta {
+  name: GET /leaderboards/boards/:id/standings
+  type: http
+  seq: 8
+}
+
+get {
+  url: {{baseUrl}}/api/leaderboards/boards/:id/standings
+  body: none
+  auth: inherit
+}
+
+params:path {
+  id: 
+}
+
+docs {
+  Consulter — `GET /api/leaderboards/boards/:id/standings`
+
+  Permission requise : `leaderboards.view`
+}

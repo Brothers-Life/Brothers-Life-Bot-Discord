@@ -1,0 +1,21 @@
+meta {
+  name: DELETE /leaderboards/boards/:id
+  type: http
+  seq: 5
+}
+
+delete {
+  url: {{baseUrl}}/api/leaderboards/boards/:id
+  body: none
+  auth: inherit
+}
+
+params:path {
+  id: 
+}
+
+docs {
+  Supprimer — `DELETE /api/leaderboards/boards/:id`
+
+  Permission requise : `leaderboards.manage`
+}

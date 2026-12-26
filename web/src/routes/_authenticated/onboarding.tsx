@@ -24,10 +24,14 @@ import { MarkdownTextarea } from '@/components/app/markdown-toolbar'
 import { EmojiField } from '@/components/app/emoji-picker'
 import { VariableButton } from '@/components/app/variable-picker'
 import { ButtonStylePicker } from '@/components/app/color-picker'
+import { useConfirm } from '@/components/app/confirm'
 
 export const Route = createFileRoute('/_authenticated/onboarding')({
   component: OnboardingPage,
 })
+
+// Same text as the default private message of the bot (src/core/onboarding.js)
+const THREE_STEPS_DM = 'Bienvenue sur **{server}**, {user} ! Trois étapes pour nous rejoindre en ville :\n\n**1.** Lis et accepte le règlement sur le serveur.\n**2.** Relie ton compte Discord à FiveM et prépare ton personnage : un nom, un prénom, une histoire.\n**3.** Lance FiveM, appuie sur F8 et écris `connect cfx.re/join/gaab48q`\n\nUne question ? Ouvre un ticket, on te répond.'
 
 const WELCOME_VARIABLES = [{ title: 'Accueil', items: [{ key: 'inviter', label: 'Qui a invité le membre' }, { key: 'avatarUrl', label: 'Avatar (pour les images)' }] }]
 
@@ -77,6 +81,7 @@ function Editor({ guildId, data }: { guildId: string; data: OnboardingPayload })
   const manage = can('onboarding.manage')
   const qc = useQueryClient()
   const [config, setConfig] = useState<OnboardingConfig>(data.config)
+  const { confirm, dialog } = useConfirm()
   const dirty = JSON.stringify(config) !== JSON.stringify(data.config)
 
   const renderPreview = useCallback(async (design: CardDesign) => {
@@ -122,6 +127,13 @@ function Editor({ guildId, data }: { guildId: string; data: OnboardingPayload })
   const set = <K extends keyof OnboardingConfig>(key: K, value: Partial<OnboardingConfig[K]>) => setConfig((c) => ({ ...c, [key]: { ...c[key], ...value } }))
 
   const setReply = (patch: Partial<OnboardingConfig['welcome']['reply']>) => set('welcome', { reply: { ...config.welcome.reply, ...patch } })
+
+  const applyThreeSteps = async () => {
+    const { payload } = config.welcome.dm
+    const lost = payload.embed?.enabled || (payload.content.trim() !== '' && payload.content !== THREE_STEPS_DM)
+    if (lost && !await confirm({ title: 'Remplacer le message privé ?', desc: 'Le texte actuel est remplacé par le modèle en trois étapes. Rien n’est enregistré tant que tu n’enregistres pas.', confirmText: 'Remplacer' })) return
+    set('welcome', { dm: { ...config.welcome.dm, payload: { content: THREE_STEPS_DM, embed: { ...EMPTY_EMBED, enabled: false } } } })
+  }
 
   return (
     <div className='grid gap-4'>
@@ -181,7 +193,8 @@ function Editor({ guildId, data }: { guildId: string; data: OnboardingPayload })
           </Section>
           <Section title='Message privé de bienvenue' actions={<Switch checked={config.welcome.dm.enabled} disabled={!manage} onCheckedChange={(v) => set('welcome', { dm: { ...config.welcome.dm, enabled: v } })} aria-label='Activer le message privé' />}>
             {config.welcome.dm.enabled && (
-              <div className='p-4'>
+              <div className='grid gap-3 p-4'>
+                {manage && <div><Button type='button' variant='outline' size='sm' onClick={() => void applyThreeSteps()}>Modèle : 3 étapes</Button></div>}
                 <PayloadEditor idPrefix='wdm' payload={config.welcome.dm.payload} disabled={!manage} onChange={(payload) => set('welcome', { dm: { ...config.welcome.dm, payload } })} />
               </div>
             )}
@@ -311,6 +324,7 @@ function Editor({ guildId, data }: { guildId: string; data: OnboardingPayload })
           <Button onClick={() => save.mutate()} disabled={save.isPending}><Save /> Enregistrer</Button>
         </div>
       )}
+      {dialog}
     </div>
   )
 }

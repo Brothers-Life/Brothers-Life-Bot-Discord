@@ -1,0 +1,17 @@
+meta {
+  name: GET /city-life
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/city-life
+  body: none
+  auth: inherit
+}
+
+docs {
+  Consulter — `GET /api/city-life`
+
+  Permission requise : `citylife.view`
+}

@@ -11,6 +11,8 @@ import { fivemPayload } from './fivemUi.js';
 import { rpEventPayload } from './rpEventsUi.js';
 import { absencePayload } from './absencesUi.js';
 import { roleClaimPayload, rolePanelPayload } from './roleClaimsUi.js';
+import { leaderboardPayload } from './leaderboardsUi.js';
+import { awayPayload } from './cityLifeUi.js';
 import { editBody, readMessage, summarize } from './messageEditor.js';
 import { ValidationError } from '../core/errors.js';
 import { musicPayload } from './musicUi.js';
@@ -1135,6 +1137,27 @@ export function createExecutor(client) {
 		async sendDMPayload(userId, payload) {
 			const user = await client.users.fetch(userId);
 			await user.send({ content: payload.content || undefined, embeds: buildEmbeds(payload), allowedMentions: { parse: [] } });
+		},
+
+		// Message to someone away from the game, with its answer buttons (id: row of away_messages, 0 for a test)
+		async sendAwayDM(userId, payload, id) {
+			const user = await client.users.fetch(userId);
+			await user.send(awayPayload(payload, id));
+		},
+
+		// Ranking: edited in place, posted again when it was deleted; returns its id
+		async upsertLeaderboard(channelId, messageId, view) {
+			const channel = await client.channels.fetch(channelId);
+			const body = await leaderboardPayload(view);
+			if (messageId) {
+				const existing = await channel.messages.fetch(messageId).catch((error) => {
+					// Any other failure is not a deleted message: posting again would double it
+					if (error.code === RESTJSONErrorCodes.UnknownMessage) return null;
+					throw error;
+				});
+				if (existing) return (await existing.edit(body)).id;
+			}
+			return (await channel.send(body)).id;
 		},
 
 		async getGuildInfo(guildId) {

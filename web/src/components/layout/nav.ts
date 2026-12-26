@@ -193,7 +193,7 @@ export const navSections: NavSection[] = [
     title: 'Salons et vocal',
     icon: Hash,
     items: [
-      { title: 'Salons automatiques', url: '/channel-features', icon: Hash, permission: 'channelfeatures.view', keywords: 'compteur un mot sticky publication média' },
+      { title: 'Salons auto et mini-jeux', url: '/channel-features', icon: Hash, permission: 'channelfeatures.view', keywords: 'compteur un mot sticky publication média jeu quiz pendu devine chaîne colis salons automatiques' },
       { title: 'Horaires des salons', url: '/channel-schedules', icon: CalendarClock, permission: 'schedules.view', keywords: 'ouvrir fermer heure date programmer' },
       { title: 'Musique', url: '/music', icon: Music, permission: 'music.use', keywords: 'youtube spotify playlist' },
       { title: 'Vocaux personnels', url: '/voice', icon: Headphones, permission: 'voice.view', keywords: 'vocaux perso temporaire' },
@@ -213,6 +213,8 @@ export const navSections: NavSection[] = [
     items: [
       { title: 'Bienvenue et arrivées', url: '/onboarding', icon: DoorOpen, permission: 'onboarding.view', keywords: 'accueil bienvenue règlement boost départ' },
       { title: 'Rôles à réclamer', url: '/role-claims', icon: BadgeCheck, permission: 'roleclaims.view', keywords: 'rôle demande réclamer menu réaction bouton' },
+      { title: 'Classements et concours', url: '/leaderboards', icon: Trophy, permission: 'leaderboards.view', keywords: 'classement top concours récompense palier meilleur ligue saison' },
+      { title: 'Vie de la ville', url: '/city-life', icon: Building2, permission: 'citylife.view', keywords: 'monde connectés joueurs absent retour message privé rejoindre' },
       { title: 'Statistiques', url: '/stats', icon: ChartColumn, permission: 'stats.view' },
       { title: 'Événements RP', url: '/rp-events', icon: CalendarDays, permission: 'rpevents.view' },
       { title: 'Sondages', url: '/polls', icon: Vote, permission: 'polls.view' },
