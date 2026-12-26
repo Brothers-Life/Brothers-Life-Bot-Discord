@@ -6,6 +6,7 @@ import { dayOf } from './stats.js';
 //   window  events with their time: any period can be read exactly
 //   days    counted by calendar day: a period that does not start at midnight needs the total at its start
 //   period  counted by the game itself, by week, month and since always (bl_lb_values)
+//   weeks   counted by the game by week (reset on Monday) and since always
 //   state   a total or a level at this moment: only its change over a period makes sense
 // best: the highest value counts, not the sum · money: shows what players own
 const NATIVE = [
@@ -23,7 +24,17 @@ const NATIVE = [
 	{ key: 'game.distance', label: 'Kilomètres parcourus en véhicule', unit: 'km', group: 'Jeu', how: 'state', table: 'player_vehicles' },
 	{ key: 'game.wealth', label: 'Fortune (liquide et banque)', unit: '$', group: 'Jeu', how: 'state', money: true, table: 'users' },
 	{ key: 'game.chess', label: 'Classement Elo aux échecs', unit: 'Elo', group: 'Mini-jeux du téléphone', how: 'state', best: true, table: 'bl_phone_chess_players' },
+	{ key: 'company.duty', label: 'Heures de service de l’équipe', unit: 'h', group: 'Entreprise', how: 'weeks', digits: 1, table: 'job_week_duty', who: ['jobs'] },
+	{ key: 'company.sales', label: 'Ventes et prestations encaissées', unit: 'ventes', group: 'Entreprise', how: 'window', table: 'job_action_history', who: ['jobs'] },
+	{ key: 'company.cash', label: 'Argent encaissé par l’entreprise', unit: '$', group: 'Entreprise', how: 'window', money: true, table: 'job_action_history', who: ['jobs'] },
 ];
+// Kinds of companies, as the game names them
+const SECTORS = {
+	farm: 'Récolte', restaurant: 'Restaurants', nightclub: 'Boîtes de nuit et bars', store: 'Supérettes', mechanic: 'Garages', cardealer: 'Concessionnaires',
+	realestate: 'Immobilier', reporter: 'Presse', leo: 'Police', ems: 'Urgences', other: 'Autres',
+};
+// Not companies: what the game gives to those who have none
+const NO_COMPANY = new Set(['unemployed', 'judge']);
 const FAMILIES = {
 	chasse: 'Chasse', divers: 'Jeu', gunfight: 'Gunfight', illegal: 'Illégal', metiers: 'Métiers', peche: 'Pêche', recolte: 'Récolte', services: 'Services publics',
 };
@@ -31,13 +42,14 @@ const WHO = { players: 'player', gangs: 'gang', jobs: 'job' };
 const HOUR = 3600;
 const DISCORD_ID = /^\d{17,20}$/;
 const at = param => `to_timestamp(${param}::double precision / 1000)`;
-const GAME = /^(?:game\.|score:|stat:)/;
+const GAME = /^(?:game\.|company\.|score:|stat:)/;
 export const isGameMetric = key => GAME.test(key);
 
 // Does this metric need the totals noted when the round started?
 export function needsBaseline(metric, cycle) {
 	if (cycle === 'all') return false;
 	if (metric.how === 'state') return true;
+	if (metric.how === 'weeks') return cycle !== 'week';
 	return (cycle === 'day' || cycle === 'once') && (metric.how === 'period' || metric.how === 'days');
 }
 
@@ -47,7 +59,7 @@ export function createLeaderboardMetrics({ db, mirror, logger = console }) {
 
 	async function catalog() {
 		const tables = await mirror.tables();
-		const list = NATIVE.filter(m => !m.table || tables.has(m.table)).map(m => ({ ...m, who: ['players'] }));
+		const list = NATIVE.filter(m => !m.table || tables.has(m.table)).map(m => ({ who: ['players'], ...m }));
 		if (tables.has('bl_phone_game_scores')) {
 			for (const { game } of await query('SELECT DISTINCT game FROM fivem.bl_phone_game_scores ORDER BY game')) {
 				list.push({ key: `score:${game}`, label: `Record à « ${game} »`, unit: 'points', group: 'Mini-jeux du téléphone', how: 'window', best: true, who: ['players'] });
@@ -57,10 +69,15 @@ export function createLeaderboardMetrics({ db, mirror, logger = console }) {
 			// What the game hides from its own rankings stays hidden here
 			// "formula" ones are computed in the game and never stored
 			const stats = (await query('SELECT * FROM fivem.bl_lb_stats ORDER BY label')).filter(s => (s.visibility ?? 'visible') === 'visible' && s.calc !== 'formula');
+			// The company rankings of the harvest are not marked "for_job" by the game, yet it does count them
+			const counted = new Set((await query('SELECT DISTINCT stat, owner_type FROM fivem.bl_lb_values')).map(v => `${v.stat}:${v.owner_type}`));
 			for (const s of stats) {
+				const who = Object.keys(WHO).filter(w => w === 'players' || (w === 'gangs' && Number(s.for_gang)) || (w === 'jobs' && Number(s.for_job)) || counted.has(`${s.k}:${WHO[w]}`));
 				list.push({
 					key: `stat:${s.k}`, label: s.label, unit: s.unit ?? '', group: FAMILIES[s.family] ?? s.family ?? 'Jeu', how: 'period', best: s.calc === 'max', digits: s.calc === 'time' ? 1 : 0,
-					who: ['players', ...(Number(s.for_gang) ? ['gangs'] : []), ...(Number(s.for_job) ? ['jobs'] : [])],
+					who,
+					// Nobody did it yet: the ranking would stay empty
+					empty: who.filter(w => !counted.has(`${s.k}:${WHO[w]}`)),
 				});
 			}
 		}
@@ -152,18 +169,45 @@ export function createLeaderboardMetrics({ db, mirror, logger = console }) {
 			return gather(await query('SELECT citizenid AS id, COALESCE(cash, 0) + COALESCE(bank, 0) AS value FROM tel_player_latest'), byCharacter);
 		case 'game.chess':
 			return gather(await query('SELECT citizenid AS id, pvp_elo AS value FROM fivem.bl_phone_chess_players WHERE pvp_games > 0'), byCharacter, true);
+		case 'company.duty':
+			// The week of the game starts on Monday at midnight, the one of the rankings at 6
+			return gather(window.period === 'all'
+				? await query(`SELECT job_name AS id, SUM(seconds) / ${HOUR}.0 AS value FROM fivem.job_week_duty GROUP BY job_name`)
+				: await query(`SELECT job_name AS id, SUM(seconds) / ${HOUR}.0 AS value FROM fivem.job_week_duty WHERE week_start > ? AND week_start <= ? GROUP BY job_name`, [Math.round(window.from / 1000) - 12 * HOUR, Math.round(window.from / 1000) + 12 * HOUR]), same);
+		case 'company.sales':
+		case 'company.cash':
+			return gather(await query(`SELECT job_name AS id, ${key === 'company.sales' ? 'COUNT(*)' : 'SUM(amount)'} AS value FROM fivem.job_action_history WHERE amount > 0 AND created_at >= ${at('?')} AND created_at < ${at('?')} GROUP BY job_name`, bounds), same);
 		default:
 			return new Map();
 		}
 	}
 
+	// Last reading of the companies: some are missing from management_groups
+	const companies = async () => (await db.prepare('SELECT job, label, type FROM tel_business_latest ORDER BY lower(COALESCE(label, job)), job').all())
+		.filter(c => !NO_COMPANY.has(c.job)).map(c => ({ key: c.job, name: c.label || c.job, sector: Object.hasOwn(SECTORS, c.type ?? '') ? c.type : 'other' }));
+
 	async function groupNames() {
-		if (!(await has('management_groups'))) return new Map();
-		return new Map((await query('SELECT name, label FROM fivem.management_groups').catch(() => [])).map(g => [g.name, g.label || g.name]));
+		const names = new Map((await companies().catch(() => [])).map(c => [c.key, c.name]));
+		if (!(await has('management_groups'))) return names;
+		for (const g of await query('SELECT name, label FROM fivem.management_groups').catch(() => [])) if (g.label || !names.has(g.name)) names.set(g.name, g.label || g.name);
+		return names;
+	}
+
+	// Which companies take part: null = all. A kind of companies and companies picked by hand add up
+	async function taking({ who, sectors = [], companies: picked = [] }) {
+		if (who !== 'jobs' || (!sectors.length && !picked.length)) return null;
+		const known = sectors.length ? await companies() : [];
+		if (sectors.length && !known.length) throw new Error('no reading of the companies');
+		return new Set([...picked, ...known.filter(c => sectors.includes(c.sector)).map(c => c.key)]);
 	}
 
 	const service = {
 		catalog,
+
+		async companies() {
+			const list = await companies();
+			return { list, sectors: Object.entries(SECTORS).filter(([key]) => list.some(c => c.sector === key)).map(([key, label]) => ({ key, label })) };
+		},
 
 		// Totals at this moment of what cannot be read over a period afterwards
 		async baseline(config, startsAt, now, guildId) {
@@ -188,6 +232,7 @@ export function createLeaderboardMetrics({ db, mirror, logger = console }) {
 			const metrics = await service.resolve(config);
 			const crowd = await people();
 			const labels = config.who === 'players' ? null : await groupNames();
+			const allowed = await taking(config);
 			const entries = new Map();
 			for (const metric of metrics) {
 				const based = needsBaseline(metric, config.cycle);
@@ -211,6 +256,7 @@ export function createLeaderboardMetrics({ db, mirror, logger = console }) {
 					return metric.best ? Math.max(...noted) : noted.reduce((a, b) => a + b, 0);
 				};
 				for (const [key, current] of values) {
+					if (allowed ? !allowed.has(key) : config.who === 'jobs' && NO_COMPANY.has(key)) continue;
 					let value = current;
 					// A record counts whole once beaten; a total counts for what was added
 					if (based) {

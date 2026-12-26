@@ -31,6 +31,7 @@ const int = (value, min, max, fallback) => {
 };
 const idOf = value => (SNOWFLAKE.test(String(value ?? '')) ? String(value) : null);
 const idsOf = value => [...new Set((Array.isArray(value) ? value : []).map(String).filter(id => SNOWFLAKE.test(id)))].slice(0, 25);
+const namesOf = value => [...new Set((Array.isArray(value) ? value : []).map(String).filter(name => /^[\w[\]-]{1,60}$/.test(name)))].slice(0, 50);
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
 
 export function normalizeBoardConfig(input = {}) {
@@ -51,6 +52,9 @@ export function normalizeBoardConfig(input = {}) {
 		metrics, cycle, startsAt, endsAt, winners,
 		// Discord activity counted on this server only, or on the whole network
 		scope: input.scope === 'network' ? 'network' : 'guild',
+		// Companies: only some kinds or some of them; both empty = all
+		sectors: namesOf(input.sectors),
+		companies: namesOf(input.companies),
 		description: text(input.description, 1000),
 		prize: text(input.prize, 300),
 		color: COLOR.test(input.color ?? '') ? input.color : '#ff9628',
@@ -431,7 +435,12 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 	const service = {
 		async catalog(actor) {
 			need(actor, 'leaderboards.view');
-			return (await metrics.catalog()).map(({ key, label, unit, group, how, best = false, money = false, who }) => ({ key, label, unit, group, how, best, money, who }));
+			return (await metrics.catalog()).map(({ key, label, unit, group, how, best = false, money = false, who, empty = [] }) => ({ key, label, unit, group, how, best, money, who, empty }));
+		},
+
+		async companies(actor) {
+			need(actor, 'leaderboards.view');
+			return metrics.companies();
 		},
 
 		async list(actor, guildId) {
@@ -525,7 +534,9 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 			const config = normalizeBoardConfig({ ...input, endsAt: input?.endsAt || FOREVER });
 			await check(actor, guildId, config);
 			const chosen = await metrics.resolve(config);
-			const cycle = chosen.some(m => needsBaseline(m, 'week')) ? 'all' : config.cycle === 'month' || config.cycle === 'all' ? config.cycle : 'week';
+			const readable = cycle => !chosen.some(m => needsBaseline(m, cycle));
+			const asked = config.cycle === 'month' || config.cycle === 'all' ? config.cycle : 'week';
+			const cycle = [asked, 'week'].find(readable) ?? 'all';
 			const entries = await rank(guildId, { ...config, cycle }, roundAt(cycle, now()), {});
 			return { cycle, unit: await unitOf(config), total: entries.length, entries: await dressed(guildId, config, entries.slice(0, 10)) };
 		},

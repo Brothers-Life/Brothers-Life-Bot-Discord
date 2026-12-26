@@ -11,13 +11,15 @@ export function registerLeaderboardRoutes(app, { core }) {
 	const { leaderboards, executor } = core;
 
 	app.get('/api/leaderboards', { config: view }, async (request) => {
-		const [guilds, metrics] = await Promise.all([networkTargets(core), leaderboards.catalog(request.actor)]);
+		const [guilds, metrics, companies] = await Promise.all([networkTargets(core), leaderboards.catalog(request.actor), leaderboards.companies(request.actor).catch(() => ({ list: [], sectors: [] }))]);
 		return {
 			guilds: await Promise.all(guilds.map(async g => ({
 				...g,
 				roles: (await executor.listRoles(g.id)).map(({ id, name, color, position, editable, dangerous }) => ({ id, name, color, position, editable, dangerous })),
 			}))),
 			metrics,
+			companies: companies.list,
+			sectors: companies.sectors,
 			cycles: CYCLES,
 		};
 	});

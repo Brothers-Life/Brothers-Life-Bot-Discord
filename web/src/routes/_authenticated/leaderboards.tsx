@@ -13,6 +13,7 @@ import { ColorPicker } from '@/components/app/color-picker'
 import { SaveBar, SeeAlso, useConfirm, useDiscardGuard } from '@/components/app/confirm'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -30,10 +31,11 @@ export const Route = createFileRoute('/_authenticated/leaderboards')({
 
 type Who = 'players' | 'gangs' | 'jobs'
 type Cycle = 'day' | 'week' | 'month' | 'all' | 'once'
-type Metric = { key: string; label: string; unit: string; group: string; how: string; best: boolean; money: boolean; who: ('players' | 'gangs' | 'jobs')[] }
+type Metric = { key: string; label: string; unit: string; group: string; how: string; best: boolean; money: boolean; who: Who[]; empty?: Who[] }
 type Chosen = { key: string; weight: number }
 type Config = {
   who: Who; metrics: Chosen[]; cycle: Cycle; startsAt: number | null; endsAt: number | null; winners: number; scope: 'guild' | 'network'
+  sectors?: string[]; companies?: string[]
   description: string; prize: string; color: string; image: boolean; topN: number; minScore: number; membersOnly: boolean; excludedRoleIds: string[]
   refreshMinutes: number; announceChannelId: string | null; announceResults: boolean; pingWinners: boolean
   overtake: { enabled: boolean; ping: boolean }; lastCallHours: number
@@ -45,7 +47,8 @@ type Board = {
 }
 type Draft = { id?: number; name: string; enabled: boolean; channelId: string | null; config: Config }
 type GuildData = { id: string; name: string; isMain: boolean; channels: Channel[]; roles: Role[] }
-type Meta = { guilds: GuildData[]; metrics: Metric[]; cycles: Record<Cycle, string> }
+type Company = { key: string; name: string; sector: string }
+type Meta = { guilds: GuildData[]; metrics: Metric[]; cycles: Record<Cycle, string>; companies?: Company[]; sectors?: { key: string; label: string }[] }
 type Entry = { key: string; name: string | null; avatar: string | null; value: number; rank: number }
 type Preview = { cycle: Cycle; unit: string; total: number; entries: Entry[] }
 type Standings = {
@@ -55,7 +58,7 @@ type Standings = {
 
 const WHO: Record<Who, string> = { players: 'Les joueurs', gangs: 'Les groupes', jobs: 'Les entreprises' }
 const MAX_METRICS = 10
-const isGame = (key: string) => /^(game\.|score:|stat:)/.test(key)
+const isGame = (key: string) => /^(game\.|company\.|score:|stat:)/.test(key)
 
 // datetime-local value <-> timestamp
 const toInput = (at: number) => new Date(at - new Date(at).getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
@@ -64,13 +67,13 @@ const fromInput = (v: string) => (v ? new Date(v).getTime() : null)
 const score = (value: number, unit: string) => `${value.toLocaleString('fr-FR', { maximumFractionDigits: 2 })}${unit ? ` ${unit}` : ''}`
 
 const DEFAULT_CONFIG: Config = {
-  who: 'players', metrics: [], cycle: 'week', startsAt: null, endsAt: null, winners: 3, scope: 'guild', description: '', prize: '', color: '#ff9628', image: true,
+  who: 'players', metrics: [], cycle: 'week', startsAt: null, endsAt: null, winners: 3, scope: 'guild', sectors: [], companies: [], description: '', prize: '', color: '#ff9628', image: true,
   topN: 10, minScore: 0, membersOnly: true, excludedRoleIds: [], refreshMinutes: 10, announceChannelId: null, announceResults: true, pingWinners: true,
   overtake: { enabled: false, ping: false }, lastCallHours: 0, rewards: [], tiers: [], tiersTemporary: true,
 }
 const newDraft = (): Draft => ({ name: '', enabled: true, channelId: null, config: structuredClone(DEFAULT_CONFIG) })
 
-type Model = { name: string; cycle: Cycle; description: string; metrics: Chosen[] }
+type Model = { name: string; cycle: Cycle; description: string; metrics: Chosen[]; who?: Who; sectors?: string[] }
 // Only the models whose figures exist on this network. Those of the game are found by their name.
 function models(catalog: Metric[]): Model[] {
   const has = (key: string) => catalog.some((m) => m.key === key && m.who.includes('players'))
@@ -89,6 +92,31 @@ function models(catalog: Metric[]): Model[] {
   ]
   return list.filter((model) => model.metrics.length && model.metrics.every((m) => has(m.key)))
 }
+
+// Contests between companies. Only those the game already counts for at least one company
+const COMPANY_MODELS: (Omit<Model, 'cycle' | 'who'>)[] = [
+  { name: 'Entreprise n° 1 toutes catégories', description: 'Heures de service, ventes et production réunies : quelle équipe domine la ville ?', metrics: [{ key: 'company.duty', weight: 10 }, { key: 'company.sales', weight: 2 }, { key: 'stat:crafts', weight: 0.01 }, { key: 'stat:harvest', weight: 0.01 }] },
+  { name: 'Entreprise la plus en service', description: 'Les heures de service de toute l’équipe, additionnées.', metrics: [{ key: 'company.duty', weight: 1 }] },
+  { name: 'Meilleure entreprise de farm', description: 'Quelle entreprise de récolte ramasse le plus ?', metrics: [{ key: 'stat:harvest', weight: 1 }], sectors: ['farm'] },
+  { name: 'Plus gros vendeur de récoltes', description: 'Le chiffre d’affaires des entreprises de récolte.', metrics: [{ key: 'stat:farm_revenue', weight: 1 }], sectors: ['farm'] },
+  { name: 'Meilleur garage', description: 'Le plus de véhicules réparés.', metrics: [{ key: 'stat:repairs', weight: 1 }], sectors: ['mechanic'] },
+  { name: 'Meilleur restaurant', description: 'Le chiffre d’affaires des restaurants.', metrics: [{ key: 'stat:store_revenue', weight: 1 }], sectors: ['restaurant'] },
+  { name: 'Meilleure supérette', description: 'Le chiffre d’affaires des supérettes.', metrics: [{ key: 'stat:store_revenue', weight: 1 }], sectors: ['store'] },
+  { name: 'Meilleure boîte de nuit', description: 'Entrées, boissons et tables : quelle boîte fait le plus de recettes ?', metrics: [{ key: 'stat:club_revenue', weight: 1 }], sectors: ['nightclub'] },
+  { name: 'Plus grosse production', description: 'Le plus d’objets fabriqués.', metrics: [{ key: 'stat:crafts', weight: 1 }] },
+  { name: 'Le plus de ventes', description: 'Le nombre de ventes et de prestations encaissées.', metrics: [{ key: 'company.sales', weight: 1 }] },
+  { name: 'Plus gros encaissement', description: 'L’argent encaissé par chaque entreprise.', metrics: [{ key: 'company.cash', weight: 1 }] },
+  { name: 'Équipe la plus présente', description: 'Le temps passé en ville par toute l’équipe.', metrics: [{ key: 'stat:playtime', weight: 1 }] },
+]
+function companyModels(meta: Meta): Omit<Model, 'cycle'>[] {
+  const has = (key: string) => meta.metrics.some((m) => m.key === key && m.who.includes('jobs') && !m.empty?.includes('jobs'))
+  const kinds = new Set(meta.sectors?.map((s) => s.key))
+  return COMPANY_MODELS.map((m) => ({ ...m, who: 'jobs' as const, metrics: m.metrics.filter((x) => has(x.key)) }))
+    .filter((m) => m.metrics.length && (!m.sectors || m.sectors.some((s) => kinds.has(s))))
+}
+const configOf = (model: Model): Config => ({
+  ...structuredClone(DEFAULT_CONFIG), cycle: model.cycle, description: model.description, metrics: model.metrics.map((m) => ({ ...m })), who: model.who ?? 'players', sectors: model.sectors ?? [],
+})
 
 function LeaderboardsPage() {
   const { data, isLoading } = useQuery({ queryKey: ['leaderboards'], queryFn: () => api<Meta>('/leaderboards') })
@@ -128,6 +156,7 @@ function Boards({ guild, meta, dirty, onDirty }: { guild: GuildData; meta: Meta;
   // What a new ranking starts from: empty, or a copy of another one
   const [seed, setSeed] = useState<{ n: number; draft: Draft }>(() => ({ n: 0, draft: newDraft() }))
   const [now] = useState(() => Date.now())
+  const [pack, setPack] = useState(false)
   const { guard, dialog } = useDiscardGuard(dirty)
   if (!data) return <Skeleton className='h-72 w-full' />
   const current = typeof open === 'number' ? data.boards.find((b) => b.id === open) : undefined
@@ -148,6 +177,12 @@ function Boards({ guild, meta, dirty, onDirty }: { guild: GuildData; meta: Meta;
   }
   return (
     <div className='grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[18rem_minmax(0,1fr)] lg:items-start'>
+      {manage && companyModels(meta).length > 0 && (
+        <div className='flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-4 py-3 lg:col-span-2'>
+          <div className='min-w-0 flex-1 basis-60'><p className='font-medium'>Concours entre entreprises</p><p className='text-sm text-muted-foreground'>Heures de service, farm, ventes, réparations… Lance-en plusieurs d’un coup.</p></div>
+          <Button onClick={() => void guard(() => { onDirty(false); setOpen(null); setPack(true) })}><Trophy /> Lancer des concours</Button>
+        </div>
+      )}
       <Section title='Classements' actions={manage && <Button size='sm' onClick={() => create(newDraft())}><Plus /> Nouveau</Button>}>
         {!data.boards.length ? <EmptyState title='Aucun classement' icon={Trophy}>Crée le premier classement de {guild.name}.</EmptyState> : (
           <ul className='divide-y'>
@@ -165,6 +200,7 @@ function Boards({ guild, meta, dirty, onDirty }: { guild: GuildData; meta: Meta;
       {open === null || (typeof open === 'number' && !current)
         ? <EmptyState title={manage ? 'Choisis un classement ou crées-en un' : 'Choisis un classement'} icon={Trophy} />
         : <Editor key={current ? `${current.id}-${current.updatedAt}` : `new-${seed.n}`} board={current} initial={seed.draft} guild={guild} meta={meta} manage={manage} now={now} onDirty={onDirty} onOpen={(id) => { onDirty(false); setOpen(id) }} onDuplicate={duplicate} />}
+      {pack && <CompanyPack guild={guild} meta={meta} taken={data.boards.map((b) => b.name)} onClose={() => setPack(false)} />}
       {dialog}
     </div>
   )
@@ -192,6 +228,7 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
   const remove = useMutation({ mutationFn: () => api(`/leaderboards/boards/${board!.id}`, { method: 'DELETE' }), onSuccess: () => { toast.success('Classement supprimé'); refresh(); onOpen(null) } })
 
   const players = c.who === 'players'
+  const ready: Model[] = [...models(meta.metrics), ...companyModels(meta).map((m) => ({ ...m, cycle: 'week' as const }))]
   const ends = c.cycle !== 'all'
   // Never offered: above the bot, or carrying staff permissions (the bot refuses them too)
   const givable = guild.roles.filter((r) => r.editable && !r.dangerous)
@@ -228,11 +265,11 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
 
   const settings = (
     <div className='grid grid-cols-[minmax(0,1fr)] gap-6'>
-      {!board && manage && models(meta.metrics).length > 0 && (
+      {!board && manage && ready.length > 0 && (
         <Section title='Modèles tout prêts' description='Un clic remplit les réglages, tu peux tout changer ensuite.'>
           <div className='flex flex-wrap gap-2 p-4'>
-            {models(meta.metrics).map((model) => (
-              <Button key={model.name} size='sm' variant='outline' className='h-auto whitespace-normal py-1.5' onClick={() => setD((prev) => ({ ...prev, name: model.name, config: { ...structuredClone(DEFAULT_CONFIG), cycle: model.cycle, description: model.description, metrics: model.metrics.map((m) => ({ ...m })) } }))}>{model.name}</Button>
+            {ready.map((model) => (
+              <Button key={model.name} size='sm' variant='outline' className='h-auto whitespace-normal py-1.5' onClick={() => setD((prev) => ({ ...prev, name: model.name, config: configOf(model) }))}>{model.name}</Button>
             ))}
           </div>
         </Section>
@@ -260,11 +297,12 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
         <div className='grid grid-cols-[minmax(0,1fr)] gap-5 p-4'>
           <div className='grid gap-1.5 sm:max-w-xs'>
             <Label>Qui est classé</Label>
-            <Select value={c.who} disabled={!manage} onValueChange={(v) => { const who = v as Who; set({ who, metrics: c.metrics.filter((m) => meta.metrics.find((x) => x.key === m.key)?.who.includes(who)) }) }}>
+            <Select value={c.who} disabled={!manage} onValueChange={(v) => { const who = v as Who; set({ who, sectors: [], companies: [], metrics: c.metrics.filter((m) => meta.metrics.find((x) => x.key === m.key)?.who.includes(who)) }) }}>
               <SelectTrigger aria-label='Qui est classé' className='w-full'><SelectValue /></SelectTrigger>
               <SelectContent>{(Object.keys(WHO) as Who[]).map((w) => <SelectItem key={w} value={w}>{WHO[w]}</SelectItem>)}</SelectContent>
             </Select>
           </div>
+          {c.who === 'jobs' && <CompaniesPicker meta={meta} sectors={c.sectors ?? []} companies={c.companies ?? []} manage={manage} onChange={set} />}
           <MetricsPicker catalog={meta.metrics} who={c.who} value={c.metrics} saved={base.config.metrics} manage={manage} onChange={(metrics) => set({ metrics })} />
         </div>
       </Section>
@@ -389,6 +427,103 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
   )
 }
 
+// Which companies take part: whole kinds, or some picked one by one
+function CompaniesPicker({ meta, sectors, companies, manage, onChange }: { meta: Meta; sectors: string[]; companies: string[]; manage: boolean; onChange: (patch: { sectors?: string[]; companies?: string[] }) => void }) {
+  const flip = (list: string[], key: string) => (list.includes(key) ? list.filter((x) => x !== key) : [...list, key])
+  const known = meta.companies ?? []
+  const gone = companies.filter((key) => !known.some((c) => c.key === key)).map((key) => ({ key, name: `${key} (absente)`, sector: '' }))
+  const chip = 'rounded-full border px-3 py-1 text-sm transition-colors hover:bg-accent disabled:pointer-events-none disabled:opacity-60 aria-pressed:border-primary aria-pressed:bg-primary/10'
+  if (!known.length && !gone.length && !sectors.length) return null
+  return (
+    <div className='grid grid-cols-[minmax(0,1fr)] gap-3'>
+      <div className='grid gap-1.5'>
+        <span className='text-sm font-medium'>Entreprises en concurrence</span>
+        <p className='text-xs text-muted-foreground'>{sectors.length || companies.length ? 'Seulement celles choisies ci-dessous.' : 'Toutes. Choisis un type ou des entreprises pour limiter.'}</p>
+      </div>
+      <div className='flex flex-wrap gap-2'>
+        {(meta.sectors ?? []).map((s) => <button key={s.key} type='button' disabled={!manage} aria-pressed={sectors.includes(s.key)} className={chip} onClick={() => onChange({ sectors: flip(sectors, s.key) })}>{s.label}</button>)}
+      </div>
+      <details className='rounded-md border px-3 py-2 text-sm' open={companies.length > 0 || undefined}>
+        <summary className='cursor-pointer text-muted-foreground'>Choisir une par une{companies.length ? ` (${companies.length})` : ''}</summary>
+        <div className='mt-3 flex flex-wrap gap-2'>
+          {[...known, ...gone].map((c) => {
+            const included = sectors.includes(c.sector)
+            return <button key={c.key} type='button' disabled={!manage || included} title={included ? 'Déjà prise avec son type' : undefined} aria-pressed={included || companies.includes(c.key)} className={chip} onClick={() => onChange({ companies: flip(companies, c.key) })}>{c.name}</button>
+          })}
+        </div>
+      </details>
+    </div>
+  )
+}
+
+// Several contests between companies started at once, one message each
+function CompanyPack({ guild, meta, taken, onClose }: { guild: GuildData; meta: Meta; taken: string[]; onClose: () => void }) {
+  const qc = useQueryClient()
+  const { can } = useMe()
+  const known = new Map(meta.metrics.map((m) => [m.key, m]))
+  const list = companyModels(meta).map((m) => ({ ...m, exists: taken.includes(m.name), refused: m.metrics.some((x) => known.get(x.key)?.money) && !can('fivemdata.economy') }))
+  const [chosen, setChosen] = useState<string[]>(() => list.filter((m) => !m.exists && !m.refused).slice(0, 6).map((m) => m.name))
+  const [channelId, setChannelId] = useState<string | null>(null)
+  const [cycle, setCycle] = useState<'week' | 'month'>('week')
+  const [prize, setPrize] = useState('')
+  const room = 25 - taken.length
+  const launch = useMutation({
+    mutationFn: async () => {
+      let done = 0
+      for (const model of list.filter((m) => chosen.includes(m.name))) {
+        try {
+          const b = await api<Board>(`/leaderboards/${guild.id}`, { method: 'PUT', body: { name: model.name, enabled: true, channelId, config: { ...configOf({ ...model, cycle }), prize } } })
+          // Created, but Discord refused the message: the next ones would fail the same way
+          if (b.error) throw new Error(b.error)
+          done++
+          setChosen((prev) => prev.filter((name) => name !== model.name))
+        } catch (error) {
+          throw new Error(`« ${model.name} » : ${(error as Error).message}${done ? ` (${done} déjà lancé${done > 1 ? 's' : ''})` : ''}`, { cause: error })
+        }
+      }
+      return done
+    },
+    onSuccess: (n) => { toast.success(`${n} concours lancé${n > 1 ? 's' : ''}`); onClose() },
+    onError: (error) => toast.error(error.message),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['leaderboards'] }),
+  })
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !launch.isPending) onClose() }}>
+      <DialogContent className='max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto'>
+        <DialogHeader>
+          <DialogTitle>Concours entre entreprises</DialogTitle>
+          <DialogDescription>Un message par concours, mis à jour tout seul, avec les gagnants annoncés à la fin.</DialogDescription>
+        </DialogHeader>
+        <div className='grid gap-1'>
+          {list.map((m) => (
+            <label key={m.name} className='flex items-start gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent'>
+              <Checkbox className='mt-0.5' checked={chosen.includes(m.name)} disabled={launch.isPending || m.exists || m.refused} onCheckedChange={(v) => setChosen((prev) => (v ? [...prev, m.name] : prev.filter((x) => x !== m.name)))} />
+              <span className='min-w-0'>{m.name}<span className='block text-xs text-muted-foreground'>{m.exists ? 'Déjà lancé.' : m.refused ? 'Il te faut le droit de voir l’argent du jeu.' : m.description}</span></span>
+            </label>
+          ))}
+        </div>
+        <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
+          <div className={`grid content-start gap-1.5 ${FILL}`}><Label>Salon</Label><ChannelSelect channels={guild.channels} value={channelId} onChange={setChannelId} label='Salon des concours' noneLabel='Choisir un salon' /></div>
+          <div className={`grid content-start gap-1.5 ${FILL}`}>
+            <Label>Remise à zéro</Label>
+            <Select value={cycle} onValueChange={(v) => setCycle(v as 'week' | 'month')}>
+              <SelectTrigger aria-label='Remise à zéro' className='w-full'><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value='week'>{meta.cycles.week}</SelectItem><SelectItem value='month'>{meta.cycles.month}</SelectItem></SelectContent>
+            </Select>
+          </div>
+        </div>
+        <div className='grid gap-1.5'><Label htmlFor='pack-prize'>Lot pour chaque concours (facultatif)</Label><Input id='pack-prize' maxLength={300} value={prize} placeholder='500 000 $ dans le coffre, une pub offerte…' onChange={(e) => setPrize(e.target.value)} /></div>
+        {cycle === 'month' && <p className='text-xs text-muted-foreground'>Pour le mois en cours, les heures de service comptent à partir de maintenant.</p>}
+        {chosen.length > room && <p className='text-sm text-destructive'>25 classements au maximum par serveur : il en reste {Math.max(0, room)}.</p>}
+        <DialogFooter>
+          <Button variant='outline' disabled={launch.isPending} onClick={onClose}>Annuler</Button>
+          <Button loading={launch.isPending} disabled={!chosen.length || !channelId || chosen.length > room} onClick={() => launch.mutate()}><Trophy /> Lancer {chosen.length || ''} concours</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 function MetricsPicker({ catalog, who, value, saved, manage, onChange }: { catalog: Metric[]; who: Who; value: Chosen[]; saved: Chosen[]; manage: boolean; onChange: (metrics: Chosen[]) => void }) {
   const { can } = useMe()
   const [search, setSearch] = useState('')
@@ -436,6 +571,7 @@ function MetricsPicker({ catalog, who, value, saved, manage, onChange }: { catal
                         <Checkbox checked={checked} disabled={!checked && (full || !allowed(m))} onCheckedChange={() => onChange(checked ? value.filter((x) => x.key !== m.key) : [...value, { key: m.key, weight: 1 }])} />
                         <span className='min-w-0 [overflow-wrap:anywhere]'>{m.label}</span>
                         {m.best && <Pill tone='info'>Record</Pill>}
+                        {m.empty?.includes(who) && <span className='shrink-0 text-xs text-muted-foreground'>rien encore</span>}
                       </label>
                     )
                   })}

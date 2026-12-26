@@ -18,6 +18,7 @@ const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 // Monday, 10:00 in Paris: the week started at 6:00
 const START = Date.parse('2026-12-07T09:00:00Z');
+const GAME_WEEK = Date.parse('2026-12-06T23:00:00Z') / 1000;
 const MESSAGES = [{ key: 'discord.messages' }];
 
 // Tables of the game as the resource sends them: [name, type] per column, rows in that order
@@ -28,12 +29,23 @@ const GAME = {
 	bl_lb_stats: { pk: ['k'], cols: [['k', 'varchar'], ['label', 'varchar'], ['unit', 'varchar'], ['calc', 'varchar'], ['family', 'varchar'], ['for_job', 'tinyint'], ['for_gang', 'tinyint'], ['visibility', 'varchar']], rows: [
 		['fish', 'Poissons pêchés', 'poissons', 'sum', 'peche', 0, 1, 'visible'],
 		['cheat', 'Suspects', '', 'sum', 'divers', 1, 1, 'staff'],
+		['farm', 'Récolte vendue', '$', 'sum', 'recolte', 0, 0, 'visible'],
+		['repairs', 'Réparations', 'réparations', 'sum', 'metiers', 1, 0, 'visible'],
 	] },
 	bl_lb_values: { pk: ['stat', 'owner_type', 'owner_id', 'period'], cols: [['stat', 'varchar'], ['owner_type', 'varchar'], ['owner_id', 'varchar'], ['period', 'varchar'], ['value', 'double']], rows: [
 		['fish', 'player', 'AAA', 'w20261207', 10], ['fish', 'player', 'AAB', 'w20261207', 5], ['fish', 'player', 'BBB', 'w20261207', 12], ['fish', 'player', 'CCC', 'w20261207', 99],
 		['fish', 'player', 'AAA', 'w20261130', 777],
 		['fish', 'player', 'AAA', 'all', 1000], ['fish', 'player', 'BBB', 'all', 20], ['fish', 'player', 'CCC', 'all', 500],
 		['fish', 'gang', 'ballas', 'w20261207', 40], ['fish', 'gang', 'vagos', 'w20261207', 30],
+		['farm', 'job', 'bakery', 'w20261207', 500], ['farm', 'job', 'garage', 'w20261207', 900],
+	] },
+	// Weeks of the game: Monday at midnight in Paris, in seconds
+	job_week_duty: { pk: ['job_name', 'week_start', 'citizenid'], cols: [['job_name', 'varchar'], ['week_start', 'bigint'], ['citizenid', 'varchar'], ['seconds', 'int']], rows: [
+		['garage', GAME_WEEK, 'AAA', 7200], ['garage', GAME_WEEK, 'BBB', 5400], ['bakery', GAME_WEEK, 'CCC', 3600], ['unemployed', GAME_WEEK, 'CCC', 99999],
+		['bakery', GAME_WEEK - 7 * 86400, 'CCC', 36000],
+	] },
+	job_action_history: { pk: ['id'], cols: [['id', 'int'], ['job_name', 'varchar'], ['amount', 'bigint'], ['created_at', 'timestamp']], rows: [
+		[1, 'garage', 100, START - HOUR], [2, 'bakery', 40, START - HOUR], [3, 'bakery', 40, START - HOUR], [4, 'bakery', -500, START - HOUR], [5, 'bakery', 999, START - 5 * DAY],
 	] },
 	player_vehicles: { pk: ['id'], cols: [['id', 'int'], ['citizenid', 'varchar'], ['drivingdistance', 'int']], rows: [[1, 'AAA', 5000]] },
 };
@@ -112,7 +124,7 @@ test('roundAt: a moment is always inside its round, the mornings of the time cha
 });
 
 test('needsBaseline: only what cannot be read over the period', () => {
-	const expected = { window: [], days: ['day', 'once'], period: ['day', 'once'], state: ['day', 'week', 'month', 'once'] };
+	const expected = { window: [], weeks: ['day', 'month', 'once'], days: ['day', 'once'], period: ['day', 'once'], state: ['day', 'week', 'month', 'once'] };
 	for (const [how, cycles] of Object.entries(expected)) {
 		assert.deepEqual(['day', 'week', 'month', 'all', 'once'].filter(cycle => needsBaseline({ how }, cycle)), cycles, how);
 	}
@@ -242,6 +254,49 @@ test('statistics of the game: characters of one person added up, gangs by name, 
 	const catalog = await t.boards.catalog(t.owner);
 	assert.deepEqual(catalog.find(m => m.key === 'stat:fish').who, ['players', 'gangs']);
 	assert.equal(catalog.some(m => m.key === 'game.playtime'), false, 'its table is not mirrored');
+});
+
+test('companies: hours on duty, sales and harvest, only the kinds chosen', async () => {
+	const t = await setup();
+	await t.seed();
+	const company = t.db.prepare('INSERT INTO tel_business_latest (job, ts, label, type) VALUES (?, now(), ?, ?)');
+	await company.run('bakery', 'Boulangerie', 'farm');
+	await company.run('garage', 'Hayes', 'mechanic');
+	await company.run('unemployed', 'Civilian', null);
+	const ranked = async (key, config = {}) => {
+		await t.create({ who: 'jobs', metrics: [{ key }], ...config });
+		return t.executor.leaderboardMessages.at(-1).view.entries.map(e => [e.name, e.value]);
+	};
+	assert.deepEqual(await ranked('company.duty'), [['Hayes', 3.5], ['Boulangerie', 1]], 'this week only, everyone of the team, the unemployed left out');
+	assert.deepEqual(await ranked('company.duty', { cycle: 'all' }), [['Boulangerie', 11], ['Hayes', 3.5]]);
+	assert.deepEqual(await ranked('company.sales'), [['Boulangerie', 2], ['Hayes', 1]]);
+	assert.deepEqual(await ranked('company.cash'), [['Hayes', 100], ['Boulangerie', 80]]);
+	assert.deepEqual(await ranked('stat:farm'), [['Hayes', 900], ['Boulangerie', 500]]);
+	assert.deepEqual(await ranked('stat:farm', { sectors: ['farm'] }), [['Boulangerie', 500]]);
+	assert.deepEqual(await ranked('stat:farm', { companies: ['garage'] }), [['Hayes', 900]]);
+	assert.deepEqual(await ranked('stat:farm', { sectors: ['farm'], companies: ['garage'] }), [['Hayes', 900], ['Boulangerie', 500]]);
+	await assert.rejects(ranked('company.duty', { who: 'players' }), /n’existe pas pour les joueurs/);
+
+	const { list, sectors } = await t.boards.companies(t.owner);
+	assert.deepEqual(list.map(c => [c.key, c.sector]), [['bakery', 'farm'], ['garage', 'mechanic']]);
+	assert.deepEqual(sectors.map(s => s.key), ['farm', 'mechanic']);
+	const catalog = await t.boards.catalog(t.owner);
+	assert.deepEqual(catalog.find(m => m.key === 'stat:farm').who, ['players', 'jobs'], 'counted for companies even if the game does not say so');
+	assert.deepEqual(catalog.find(m => m.key === 'stat:repairs').empty, ['players', 'jobs']);
+});
+
+test('companies: a dated contest and a month only count the hours done since their start', async () => {
+	const t = await setup();
+	await t.seed();
+	await t.create({ who: 'jobs', metrics: [{ key: 'company.duty' }], cycle: 'once', endsAt: START + DAY });
+	assert.deepEqual(t.shown(), []);
+	await t.seed({ job_week_duty: [['garage', GAME_WEEK, 'AAA', 10800]] }, ['job_week_duty']);
+	t.advance(10 * MINUTE);
+	await t.boards.tick();
+	assert.deepEqual(t.shown(), [['garage', 1]]);
+	const { cycle, entries } = await t.boards.preview(t.owner, MAIN, { who: 'jobs', metrics: [{ key: 'company.duty' }], cycle: 'month' });
+	assert.equal(cycle, 'week', 'the closest period that can be read at once');
+	assert.equal(entries[0].value, 4.5);
 });
 
 test('contest on a total of the game: the start is deducted, also from someone who links Discord meanwhile', async () => {
