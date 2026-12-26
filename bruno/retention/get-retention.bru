@@ -1,0 +1,26 @@
+meta {
+  name: GET /retention
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/retention
+  body: none
+  auth: inherit
+}
+
+params:query {
+  ~guildId: 
+  ~days: 
+}
+
+docs {
+  Consulter — `GET /api/retention`
+
+  Permission requise : `stats.view`
+
+  Paramètres de requête :
+  - `guildId` (string)
+  - `days` (30 | 90 | 180 | 365)
+}

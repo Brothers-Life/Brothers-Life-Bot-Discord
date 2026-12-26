@@ -1,0 +1,21 @@
+meta {
+  name: GET /quests/:guildId
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/quests/:guildId
+  body: none
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+docs {
+  Consulter — `GET /api/quests/:guildId`
+
+  Permission requise : `quests.view`
+}

@@ -582,6 +582,12 @@ export function createFakeExecutor() {
 		},
 		// Rankings, and messages to the players away from the game
 		leaderboardMessages: [],
+		questMessages: [],
+		async upsertQuestBoard(channelId, messageId, view, options) {
+			if (this.failOn.has(channelId)) throw new Error('Missing Access');
+			this.questMessages.push({ channelId, messageId, view, ...options });
+			return messageId ?? String(863000000000000000n + BigInt(this.questMessages.length));
+		},
 		async upsertLeaderboard(channelId, messageId, view) {
 			if (this.failOn.has(channelId)) throw new Error('Missing Access');
 			this.leaderboardMessages.push({ channelId, messageId, view });

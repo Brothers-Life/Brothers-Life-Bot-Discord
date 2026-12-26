@@ -1,0 +1,21 @@
+meta {
+  name: POST /quests/:guildId/redraw
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/quests/:guildId/redraw
+  body: none
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+docs {
+  Créer / agir — `POST /api/quests/:guildId/redraw`
+
+  Permission requise : `quests.manage`
+}

@@ -13,6 +13,7 @@ import { absencePayload } from './absencesUi.js';
 import { roleClaimPayload, rolePanelPayload } from './roleClaimsUi.js';
 import { leaderboardPayload } from './leaderboardsUi.js';
 import { awayPayload } from './cityLifeUi.js';
+import { questBoardPayload } from './questsUi.js';
 import { editBody, readMessage, summarize } from './messageEditor.js';
 import { ValidationError } from '../core/errors.js';
 import { musicPayload } from './musicUi.js';
@@ -1146,6 +1147,20 @@ export function createExecutor(client) {
 		},
 
 		// Ranking: edited in place, posted again when it was deleted; returns its id
+		async upsertQuestBoard(channelId, messageId, view, { pingRoleId = null } = {}) {
+			const channel = await client.channels.fetch(channelId);
+			const body = questBoardPayload(view);
+			if (messageId) {
+				const existing = await channel.messages.fetch(messageId).catch((error) => {
+					// Any other failure is not a deleted message: posting again would double it
+					if (error.code === RESTJSONErrorCodes.UnknownMessage) return null;
+					throw error;
+				});
+				if (existing) return (await existing.edit(body)).id;
+			}
+			return (await channel.send({ ...body, ...(pingRoleId && { content: `<@&${pingRoleId}>`, allowedMentions: { roles: [pingRoleId] } }) })).id;
+		},
+
 		async upsertLeaderboard(channelId, messageId, view) {
 			const channel = await client.channels.fetch(channelId);
 			const body = await leaderboardPayload(view);

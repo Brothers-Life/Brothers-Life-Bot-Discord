@@ -96,6 +96,13 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 - Annonce « il y a du monde » au-dessus d’un seuil de joueurs : une fois, puis il faut repasser sous 80 % du seuil et attendre le délai.
 - Message privé aux absents : **uniquement** ceux qui ont pris le rôle de consentement (la Developer Policy de Discord interdit d’écrire à quelqu’un sans son accord explicite), une fois par absence, jamais aux bannis ni aux absences déclarées.
 
+### Quêtes de la semaine (`src/core/quests.js`, page `/quests`, `/quetes`, composant `qt:`), éteintes par défaut
+- Réglages `settings` `quests.config:<serveur>` ; semaine du lundi 6 h (Paris) comme les classements, dont elles réutilisent les données (`leaderboardMetrics.js`). Tirage chaque lundi dans la liste (jamais une quête impossible : pas de quête mini-jeux sans salon de jeu ; mélange jeu et Discord ; pas celles de la semaine d’avant si possible).
+- Ce qui est fini reste fini (`quest_progress.done`), rôle retenté tant que `rewarded = 0`. Série (`quest_members.last_week`) : continue si la semaine de quêtes d’avant est finie ou excusée par une absence déclarée ; une pause des quêtes ne la casse pas. Le rôle de la semaine est repris à la fin d’une semaine ratée, ceux des séries sont gardés. Aucun message privé.
+
+### Rétention (`src/core/retention.js`, page `/retention`, permission `stats.view`)
+- Arrivées de `invite_joins` (une par personne, sans bots ni retours ; reprises du journal depuis le 2026-11-26 par la migration 028, sans inviteur). « Encore actif » après 1, 7, 30 jours = présent et un message, du vocal ou une session de jeu entre J1-J3, J7-J13, J30-J36 ; jugé seulement quand la fenêtre est finie.
+
 ### Messages du bot (`src/core/botMessages.js`, `src/bot/messageEditor.js`, page `/bot-messages`)
 - N’importe quel message du bot, par son lien ou en parcourant les salons (100 derniers messages de chaque salon hors salons de logs, plus loin salon par salon). Permission `botmessages.manage`. Version d’avant gardée (`bot_message_edits`, 10 par message, migration 025).
 - Les boutons et menus gardent leur `customId` ; une image jointe repart en `attachment://` (sinon elle s’affiche en double) ; aucun ping à la modification.

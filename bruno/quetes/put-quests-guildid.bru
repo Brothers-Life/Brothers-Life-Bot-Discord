@@ -1,0 +1,25 @@
+meta {
+  name: PUT /quests/:guildId
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/api/quests/:guildId
+  body: json
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+body:json {
+  {}
+}
+
+docs {
+  Remplacer — `PUT /api/quests/:guildId`
+
+  Permission requise : `quests.manage`
+}

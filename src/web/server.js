@@ -34,6 +34,8 @@ import { registerInviteRoutes } from './routes/invites.js';
 import { registerRoleClaimRoutes } from './routes/roleClaims.js';
 import { registerLeaderboardRoutes } from './routes/leaderboards.js';
 import { registerCityLifeRoutes } from './routes/cityLife.js';
+import { registerQuestRoutes } from './routes/quests.js';
+import { registerRetentionRoutes } from './routes/retention.js';
 import { registerPollRoutes } from './routes/polls.js';
 import { registerGiveawayRoutes } from './routes/giveaways.js';
 import { registerFeedbackRoutes } from './routes/feedback.js';
@@ -133,6 +135,8 @@ export async function createWebServer({ config, core, runtime, consoleLog, versi
 	registerRoleClaimRoutes(app, { core });
 	registerLeaderboardRoutes(app, { core });
 	registerCityLifeRoutes(app, { core });
+	registerQuestRoutes(app, { core });
+	registerRetentionRoutes(app, { core });
 	registerPollRoutes(app, { core });
 	registerGiveawayRoutes(app, { core });
 	registerFeedbackRoutes(app, { core });

@@ -22,6 +22,8 @@ export function startTasks({ core, every }) {
 		every(60_000, () => core.leaderboards.tick(), 'Rankings failed'),
 		// Channel games: hints, unanswered questions, parcels
 		every(60_000, () => core.channelFeatures.tick(), 'Channel games failed'),
+		// Quests of the week: progress, rewards, new week on Monday
+		every(5 * 60_000, () => core.quests.tick(), 'Quests failed'),
 		// People in town to announce, message to the players away who asked for it
 		every(60_000, () => core.cityLife.tick('crowd'), 'City life failed', 'warn'),
 		every(10 * 60_000, () => core.cityLife.tick('away'), 'Messages to absent players failed', 'warn'),
