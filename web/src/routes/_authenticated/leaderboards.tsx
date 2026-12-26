@@ -477,7 +477,7 @@ function RhythmFields({ id, value: c, cycles, manage, onChange }: { id: string; 
     <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
       <div className={`grid content-start gap-1.5 ${FILL}`}>
         <Label>Remise à zéro</Label>
-        <Select value={c.cycle} disabled={!manage} onValueChange={(v) => onChange({ cycle: v as Cycle, settleMinutes: v === 'week' || v === 'month' ? 10 : 0 })}>
+        <Select value={c.cycle} disabled={!manage} onValueChange={(v) => onChange({ cycle: v as Cycle })}>
           <SelectTrigger aria-label='Remise à zéro' className='w-full'><SelectValue /></SelectTrigger>
           <SelectContent>{(Object.keys(cycles) as Cycle[]).map((k) => <SelectItem key={k} value={k}>{cycles[k]}</SelectItem>)}</SelectContent>
         </Select>
