@@ -4,6 +4,7 @@ import { openTestDb } from '../db.js';
 import { createAudit } from '../../src/core/audit.js';
 import { createRankService } from '../../src/core/ranks.js';
 import { ForbiddenError, ValidationError } from '../../src/core/errors.js';
+import { definePermission, listPermissions } from '../../src/core/permissions.js';
 
 const OWNER = '100000000000000001';
 const ALICE = '100000000000000002';
@@ -164,4 +165,36 @@ test('linking or assigning a rank cannot hand out permissions you do not hold', 
 	const harmless = await ranks.create(alice, { name: 'Helper', level: 10, permissions: ['audit.view'] });
 	await ranks.setRoleLinks(alice, harmless.id, ['role-helper']);
 	await ranks.assignDirect(alice, BOB, harmless.id);
+});
+
+test('a rank with every permission also gets those of an update', async () => {
+	const full = await ranks.create(await owner(), { name: 'Full', level: 60, permissions: ['panel.access'], allPermissions: true });
+	const above = await ranks.create(await owner(), { name: 'Chef', level: 70, inherit: true });
+	await ranks.assignDirect(await owner(), ALICE, full.id);
+	await ranks.assignDirect(await owner(), BOB, above.id);
+	assert.ok(listPermissions().every(p => full.permissions.includes(p.key)));
+	definePermission('future.feature', { label: 'Une nouveauté', category: 'Test' });
+	ranks.invalidate();
+	assert.ok((await ranks.resolve(ALICE)).can('future.feature'));
+	assert.ok((await ranks.resolve(BOB)).can('future.feature'), 'inherited by the rank above');
+	assert.ok((await ranks.list()).find(r => r.id === full.id).permissions.includes('future.feature'));
+
+	// Renaming changes nothing else; the option going off brings back the list kept underneath
+	await ranks.update(await owner(), full.id, { name: 'Full Access' });
+	assert.ok((await ranks.get(full.id)).allPermissions);
+	const off = await ranks.update(await owner(), full.id, { allPermissions: false });
+	assert.deepEqual([off.allPermissions, off.permissions], [false, ['panel.access']]);
+	assert.equal((await ranks.resolve(ALICE)).can('future.feature'), false);
+});
+
+test('only someone with every permission gives them all', async () => {
+	const manager = await ranks.create(await owner(), { name: 'Manager', level: 50, permissions: ['panel.access', 'ranks.manage'] });
+	await ranks.assignDirect(await owner(), ALICE, manager.id);
+	const alice = await ranks.resolve(ALICE);
+	await assert.rejects(ranks.create(alice, { name: 'Triche', level: 10, allPermissions: true }), ForbiddenError);
+	const low = await ranks.create(alice, { name: 'Petit', level: 10, permissions: ['panel.access'] });
+	await assert.rejects(ranks.update(alice, low.id, { allPermissions: true }), ForbiddenError);
+	const full = await ranks.create(await owner(), { name: 'Full', level: 20, allPermissions: true });
+	await assert.rejects(ranks.update(alice, full.id, { allPermissions: false }), ForbiddenError);
+	await assert.rejects(ranks.assignDirect(alice, BOB, full.id), ForbiddenError);
 });

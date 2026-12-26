@@ -1,7 +1,9 @@
-import { createPrincipal, isKnownPermission, SYSTEM } from './permissions.js';
+import { createPrincipal, isKnownPermission, listPermissions, SYSTEM } from './permissions.js';
 import { ForbiddenError, NotFoundError, ValidationError, ConflictError } from './errors.js';
 
 const CACHE_TTL_MS = 60_000;
+// Read each time: a rank with "every permission" also gets the ones added by an update
+const everything = () => listPermissions().map(p => p.key).sort();
 
 // Ranks bundle permissions. A user gets ranks through Discord roles on the main server
 // (rank_roles) or directly from the panel (user_ranks). OWNER_ID bypasses everything.
@@ -16,9 +18,9 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 		allRoles: db.prepare('SELECT rank_id, guild_id, role_id FROM rank_roles'),
 		perms: db.prepare('SELECT permission FROM rank_permissions WHERE rank_id = ? ORDER BY permission'),
 		roles: db.prepare('SELECT guild_id, role_id FROM rank_roles WHERE rank_id = ?'),
-		insert: db.prepare('INSERT INTO ranks (name, level, color, inherit, sync_roles, free_order, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'),
-		update: db.prepare('UPDATE ranks SET name = ?, level = ?, color = ?, inherit = ?, sync_roles = ?, free_order = ?, updated_at = ? WHERE id = ?'),
-		lower: db.prepare('SELECT id, name FROM ranks WHERE level < ? ORDER BY level DESC'),
+		insert: db.prepare('INSERT INTO ranks (name, level, color, inherit, sync_roles, free_order, all_permissions, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'),
+		update: db.prepare('UPDATE ranks SET name = ?, level = ?, color = ?, inherit = ?, sync_roles = ?, free_order = ?, all_permissions = ?, updated_at = ? WHERE id = ?'),
+		lower: db.prepare('SELECT id, name, all_permissions FROM ranks WHERE level < ? ORDER BY level DESC'),
 		delete: db.prepare('DELETE FROM ranks WHERE id = ?'),
 		clearPerms: db.prepare('DELETE FROM rank_permissions WHERE rank_id = ?'),
 		addPerm: db.prepare('INSERT INTO rank_permissions (rank_id, permission) VALUES (?, ?)'),
@@ -31,13 +33,16 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 		unassign: db.prepare('DELETE FROM user_ranks WHERE discord_id = ? AND rank_id = ?'),
 	};
 
+	const storedOf = async id => (await q.perms.all(id)).map(r => r.permission);
+	const ownOf = async row => (row.all_permissions ? everything() : storedOf(row.id));
+
 	// Permissions a rank gets from the ranks below it (when it inherits): [{ permission, from }]
 	async function inheritedOf(row, own) {
 		if (!row.inherit) return [];
 		const seen = new Set(own);
 		const out = [];
 		for (const lower of await q.lower.all(row.level)) {
-			for (const { permission } of await q.perms.all(lower.id)) {
+			for (const permission of await ownOf(lower)) {
 				if (seen.has(permission)) continue;
 				seen.add(permission);
 				out.push({ permission, from: lower.name });
@@ -47,7 +52,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 	}
 
 	async function hydrate(row) {
-		const own = (await q.perms.all(row.id)).map(r => r.permission);
+		const own = await ownOf(row);
 		const inherited = await inheritedOf(row, own);
 		return {
 			id: row.id,
@@ -57,6 +62,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 			inherit: Boolean(row.inherit),
 			syncRoles: Boolean(row.sync_roles),
 			freeOrder: Boolean(row.free_order),
+			allPermissions: Boolean(row.all_permissions),
 			permissions: own,
 			inherited,
 			effectivePermissions: [...own, ...inherited.map(i => i.permission)],
@@ -75,6 +81,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 			const [rows, perms, roles] = await Promise.all([q.all.all(), q.allPerms.all(), q.allRoles.all()]);
 			const permsOf = new Map();
 			for (const { rank_id: id, permission } of perms) permsOf.set(id, [...(permsOf.get(id) ?? []), permission]);
+			for (const row of rows) if (row.all_permissions) permsOf.set(row.id, everything());
 			const rolesOf = new Map();
 			for (const r of roles) rolesOf.set(r.rank_id, [...(rolesOf.get(r.rank_id) ?? []), { guildId: r.guild_id, roleId: r.role_id }]);
 			// rows are sorted from the highest level down: the ranks below one are the ones after it with a lower level
@@ -100,6 +107,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 					inherit: Boolean(row.inherit),
 					syncRoles: Boolean(row.sync_roles),
 					freeOrder: Boolean(row.free_order),
+					allPermissions: Boolean(row.all_permissions),
 					permissions: own,
 					inherited,
 					effectivePermissions: [...own, ...inherited.map(i => i.permission)],
@@ -220,24 +228,24 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 
 		invalidate,
 
-		async create(actor, { name, level, color = null, permissions = [], inherit = false, syncRoles = true, freeOrder = false }) {
+		async create(actor, { name, level, color = null, permissions = [], inherit = false, syncRoles = true, freeOrder = false, allPermissions = false }) {
 			requirePermission(actor, 'ranks.manage');
 			validate({ name, level, color, permissions });
 			requireBelow(actor, level);
-			requireHeld(actor, permissions);
+			requireHeld(actor, allPermissions ? everything() : permissions);
 			await assertUniqueName(name);
 			// What it would inherit must also be something the actor could give
 			if (inherit) requireHeld(actor, (await inheritedOf({ inherit: 1, level }, permissions)).map(i => i.permission));
 
 			const id = await db.transaction(async () => {
 				const at = now();
-				const { lastInsertRowid } = await q.insert.run(name.trim(), level, color, inherit ? 1 : 0, syncRoles ? 1 : 0, freeOrder ? 1 : 0, at, at);
+				const { lastInsertRowid } = await q.insert.run(name.trim(), level, color, inherit ? 1 : 0, syncRoles ? 1 : 0, freeOrder ? 1 : 0, allPermissions ? 1 : 0, at, at);
 				for (const permission of new Set(permissions)) await q.addPerm.run(lastInsertRowid, permission);
 				return Number(lastInsertRowid);
 			})();
 
 			const rank = await getOrThrow(id);
-			await record(actor, 'ranks.create', id, { name: rank.name, level, permissions: rank.permissions });
+			await record(actor, 'ranks.create', id, { name: rank.name, level, ...(allPermissions ? { allPermissions } : { permissions: rank.permissions }) });
 			return rank;
 		},
 
@@ -249,19 +257,20 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 			if (patch.level !== undefined) requireBelow(actor, patch.level);
 			if (patch.name !== undefined) await assertUniqueName(patch.name, id);
 
-			let added = [], removed = [];
-			if (patch.permissions !== undefined) {
-				const next = new Set(patch.permissions);
-				added = [...next].filter(p => !rank.permissions.includes(p));
-				removed = rank.permissions.filter(p => !next.has(p));
-				requireHeld(actor, [...added, ...removed]);
-			}
+			const allPermissions = patch.allPermissions !== undefined ? Boolean(patch.allPermissions) : rank.allPermissions;
+			// Option going off without a new list: back to the list it had before
+			const next = new Set(allPermissions ? everything() : patch.permissions ?? await storedOf(id));
+			const added = [...next].filter(p => !rank.permissions.includes(p));
+			const removed = rank.permissions.filter(p => !next.has(p));
+			requireHeld(actor, [...added, ...removed]);
+			// "Every permission" is a promise for the future ones too: only someone who has them all makes it
+			if (allPermissions && !rank.allPermissions) requireHeld(actor, everything());
 			const inherit = patch.inherit !== undefined ? Boolean(patch.inherit) : rank.inherit;
 			const syncRoles = patch.syncRoles !== undefined ? Boolean(patch.syncRoles) : rank.syncRoles;
 			// Roles of this rank placed by hand on each server: the sync never moves them
 			const freeOrder = patch.freeOrder !== undefined ? Boolean(patch.freeOrder) : rank.freeOrder;
 			if (inherit && (!rank.inherit || patch.level !== undefined)) {
-				requireHeld(actor, (await inheritedOf({ inherit: 1, level: patch.level ?? rank.level }, patch.permissions ?? rank.permissions)).map(i => i.permission));
+				requireHeld(actor, (await inheritedOf({ inherit: 1, level: patch.level ?? rank.level }, [...next])).map(i => i.permission));
 			}
 
 			await db.transaction(async () => {
@@ -272,10 +281,12 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 					inherit ? 1 : 0,
 					syncRoles ? 1 : 0,
 					freeOrder ? 1 : 0,
+					allPermissions ? 1 : 0,
 					now(),
 					id,
 				);
-				if (patch.permissions !== undefined) {
+				// The list shown with the option on is only what it gives: the one kept underneath stays
+				if (patch.permissions !== undefined && !allPermissions) {
 					await q.clearPerms.run(id);
 					for (const permission of new Set(patch.permissions)) await q.addPerm.run(id, permission);
 				}
@@ -292,6 +303,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 				...(inherit !== rank.inherit ? { inherit } : {}),
 				...(syncRoles !== rank.syncRoles ? { syncRoles } : {}),
 				...(freeOrder !== rank.freeOrder ? { freeOrder } : {}),
+				...(allPermissions !== rank.allPermissions ? { allPermissions } : {}),
 			});
 			return updated;
 		},
@@ -301,7 +313,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 			const rank = await getOrThrow(id);
 			let copyName = String(name ?? '').trim() || `${rank.name} (copie)`;
 			for (let i = 2; !name && await q.byName.get(copyName, -1); i++) copyName = `${rank.name} (copie ${i})`;
-			return service.create(actor, { name: copyName.slice(0, 50), level: level ?? Math.max(0, rank.level - 1), color: rank.color, permissions: rank.permissions, inherit: rank.inherit, syncRoles: rank.syncRoles, freeOrder: rank.freeOrder });
+			return service.create(actor, { name: copyName.slice(0, 50), level: level ?? Math.max(0, rank.level - 1), color: rank.color, permissions: rank.permissions, inherit: rank.inherit, syncRoles: rank.syncRoles, freeOrder: rank.freeOrder, allPermissions: rank.allPermissions });
 		},
 
 		async remove(actor, id) {

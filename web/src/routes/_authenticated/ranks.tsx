@@ -26,9 +26,9 @@ export const Route = createFileRoute('/_authenticated/ranks')({
   component: RanksPage,
 })
 
-type Draft = { id?: number; name: string; level: number; color: string; permissions: string[]; roleIds: string[]; inherit: boolean; syncRoles: boolean; freeOrder: boolean }
+type Draft = { id?: number; name: string; level: number; color: string; permissions: string[]; roleIds: string[]; inherit: boolean; syncRoles: boolean; freeOrder: boolean; allPermissions: boolean }
 
-const EMPTY: Draft = { name: '', level: 10, color: '#ff9628', permissions: ['panel.access'], roleIds: [], inherit: true, syncRoles: true, freeOrder: false }
+const EMPTY: Draft = { name: '', level: 10, color: '#ff9628', permissions: ['panel.access'], roleIds: [], inherit: true, syncRoles: true, freeOrder: false, allPermissions: false }
 
 // Ready-made sets of permissions (only what the editor may give is applied)
 const PRESETS: { label: string; hint: string; match: (key: string) => boolean }[] = [
@@ -60,7 +60,7 @@ function RanksPage() {
 
   const save = useMutation({
     mutationFn: async (d: Draft) => {
-      const body = { name: d.name, level: d.level, color: d.color || null, permissions: d.permissions, inherit: d.inherit, syncRoles: d.syncRoles, freeOrder: d.freeOrder }
+      const body = { name: d.name, level: d.level, color: d.color || null, permissions: d.permissions, inherit: d.inherit, syncRoles: d.syncRoles, freeOrder: d.freeOrder, allPermissions: d.allPermissions }
       const rank = d.id
         ? await api<Rank>(`/ranks/${d.id}`, { method: 'PATCH', body })
         : await api<Rank>('/ranks', { method: 'POST', body })
@@ -108,7 +108,7 @@ function RanksPage() {
   const ranks = data?.ranks ?? []
   const toDraft = (rank: Rank): Draft => ({
     id: rank.id, name: rank.name, level: rank.level, color: rank.color ?? '', permissions: rank.permissions,
-    roleIds: rank.roles.filter((r) => r.guildId === data?.mainGuildId).map((r) => r.roleId), inherit: rank.inherit, syncRoles: rank.syncRoles, freeOrder: rank.freeOrder,
+    roleIds: rank.roles.filter((r) => r.guildId === data?.mainGuildId).map((r) => r.roleId), inherit: rank.inherit, syncRoles: rank.syncRoles, freeOrder: rank.freeOrder, allPermissions: rank.allPermissions,
   })
 
   return (
@@ -155,7 +155,7 @@ function RanksPage() {
                         {mainRoles.length > 0 && <Pill tone={rank.syncRoles ? 'success' : 'neutral'}><Network className='size-3' /> {rank.syncRoles ? `rôles synchronisés${otherServers ? ` · ${otherServers} serveur(s)` : ''}` : 'serveur principal seulement'}</Pill>}
                       </div>
                       <div className='mt-1 text-xs text-muted-foreground'>
-                        {rank.permissions.length} permission{rank.permissions.length > 1 ? 's' : ''}{rank.inherited.length ? ` + ${rank.inherited.length} héritée${rank.inherited.length > 1 ? 's' : ''}` : ''}
+                        {rank.allPermissions ? 'Toutes les permissions, futures comprises' : `${rank.permissions.length} permission${rank.permissions.length > 1 ? 's' : ''}`}{rank.inherited.length ? ` + ${rank.inherited.length} héritée${rank.inherited.length > 1 ? 's' : ''}` : ''}
                         {mainRoles.length > 0 && <> · {mainRoles.map((r) => `@${roleName(r.roleId)}`).join(', ')}</>}
                       </div>
                     </div>
@@ -298,15 +298,27 @@ function RankDialog({ draft, payload, maxLevel, canGrant, saving, onClose, onSav
           </div>
           {d.level > maxLevel && <p className='-mt-4 text-sm text-destructive'>Le niveau doit être inférieur au tien (maximum {maxLevel}).</p>}
 
-          <label className='flex items-start gap-3 rounded-lg border p-3 text-sm'>
+          <label className={cn('flex items-start gap-3 rounded-lg border p-3 text-sm', d.allPermissions && 'border-primary/50 bg-primary/5')}>
+            <Switch checked={d.allPermissions} disabled={!allKeys.every(canGrant)} onCheckedChange={(allPermissions) => setD({ ...d, allPermissions })} className='mt-0.5' />
+            <span>
+              <span className='font-medium'>Toutes les permissions, même les futures</span>
+              <span className='block text-xs text-muted-foreground'>
+                {allKeys.every(canGrant)
+                  ? 'Ce rang peut tout faire. Quand une mise à jour ajoute une permission, il la reçoit tout de suite.'
+                  : 'Il faut avoir soi-même toutes les permissions pour changer cette option.'}
+              </span>
+            </span>
+          </label>
+
+          {!d.allPermissions && <label className='flex items-start gap-3 rounded-lg border p-3 text-sm'>
             <Switch checked={d.inherit} onCheckedChange={(inherit) => setD({ ...d, inherit })} className='mt-0.5' />
             <span>
               <span className='font-medium'>Hériter des rangs inférieurs</span>
               <span className='block text-xs text-muted-foreground'>Ce rang a automatiquement toutes les permissions des rangs de niveau plus bas : tu ne coches que ce qu’il a en plus.{d.inherit && inherited.size ? ` (${inherited.size} héritée${inherited.size > 1 ? 's' : ''})` : ''}</span>
             </span>
-          </label>
+          </label>}
 
-          <fieldset className='grid gap-3'>
+          {!d.allPermissions && <fieldset className='grid gap-3'>
             <legend className='mb-1 text-sm font-medium'>Permissions <span className='font-normal text-muted-foreground'>({d.permissions.length} cochée{d.permissions.length > 1 ? 's' : ''})</span></legend>
             <div className='flex flex-wrap items-center gap-2'>
               <div className='relative min-w-48 flex-1'>
@@ -373,7 +385,7 @@ function RankDialog({ draft, payload, maxLevel, canGrant, saving, onClose, onSav
               })}
               {!visible.length && <p className='text-sm text-muted-foreground'>Aucune permission ne correspond.</p>}
             </div>
-          </fieldset>
+          </fieldset>}
 
           <fieldset className='grid gap-3'>
             <legend className='mb-1 text-sm font-medium'>Rôles du serveur principal qui donnent ce rang</legend>

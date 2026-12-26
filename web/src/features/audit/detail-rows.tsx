@@ -5,7 +5,7 @@ type Value = unknown
 // Keys of an action written in code: shown with words
 const LABELS: Record<string, string> = {
   name: 'Nom', renamedFrom: 'Ancien nom', level: 'Niveau', added: 'Permissions ajoutées', removed: 'Permissions retirées', inherit: 'Hérite des rangs inférieurs',
-  syncRoles: 'Rôles synchronisés', freeOrder: 'Rôle déplaçable librement', rank: 'Rang', roles: 'Rôles', role: 'Rôle', reason: 'Raison', user: 'Membre', member: 'Membre',
+  syncRoles: 'Rôles synchronisés', freeOrder: 'Rôle déplaçable librement', allPermissions: 'Toutes les permissions', rank: 'Rang', roles: 'Rôles', role: 'Rôle', reason: 'Raison', user: 'Membre', member: 'Membre',
   username: 'Compte', duration: 'Durée', expiresAt: 'Fin', scope: 'Portée', status: 'Statut', position: 'Poste', count: 'Nombre', enabled: 'Activé', channel: 'Salon',
   message: 'Message', title: 'Titre', mode: 'Mode', open: 'Ouvert', servers: 'Serveurs', size: 'Taille', rating: 'Note', subject: 'Sujet', category: 'Catégorie',
   target_name: 'Cible', admin_name: 'Staff', action: 'Action', coords: 'Position', amount: 'Montant', item: 'Objet', items: 'Objets', vehicle: 'Véhicule', plate: 'Plaque',

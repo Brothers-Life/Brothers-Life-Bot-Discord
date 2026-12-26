@@ -27,6 +27,7 @@ export type Rank = RankSummary & {
   inherit: boolean
   syncRoles: boolean
   freeOrder: boolean
+  allPermissions: boolean
   inherited: { permission: string; from: string }[]
   effectivePermissions: string[]
   roles: { guildId: string; roleId: string }[]

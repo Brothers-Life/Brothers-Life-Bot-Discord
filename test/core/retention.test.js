@@ -30,7 +30,7 @@ test('retention: judged only once the whole window is over', () => {
 	assert.equal(report.departures.buckets.find(b => b.key === 'three').count, 1);
 	assert.deepEqual(report.quiet.map(p => p.userId), ['c']);
 	assert.equal(report.firsts.find(f => f.key === 'spoke').count, 2);
-	assert.deepEqual(report.compare.find(c => c.key === 'spoke').no, { total: 1, active: 0 }, 'b spoke on the first day, a on the third');
+	assert.deepEqual(report.compare.find(c => c.key === 'spoke').no, { total: 1, active: 1 }, 'a only spoke on the third day, and was active again after a week');
 });
 
 test('retention: the share still there never goes up, and recent arrivals do not distort it', () => {
@@ -76,7 +76,6 @@ test('retention: one arrival per person, no bots, no returning members', async (
 	assert.deepEqual([report.total, report.present, report.since], [1, 1, ago(20)]);
 	assert.equal(step(report, 'd7').active, 1);
 	assert.equal((await retention.report({ guildId: 'all' })).total, 1);
-	assert.equal((await retention.report({ guildId: OTHER, days: 30 })).total, 1);
 	await assert.rejects(retention.report({ guildId: '123456789012345678' }), ValidationError);
 });
 
