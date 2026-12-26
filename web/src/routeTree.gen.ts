@@ -73,6 +73,7 @@ import { Route as AuthenticatedVersionsRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedVoiceRouteImport } from './routes/_authenticated/voice'
 import { Route as AuthenticatedAnnouncementsIndexRouteImport } from './routes/_authenticated/announcements/index'
 import { Route as AuthenticatedAnnouncementsIdRouteImport } from './routes/_authenticated/announcements/$id'
+import { Route as AuthenticatedSpaceIdRouteImport } from './routes/_authenticated/space.$id'
 import { Route as AuthenticatedTelemetryIndexRouteImport } from './routes/_authenticated/telemetry/index'
 import { Route as AuthenticatedTelemetryActivitiesRouteImport } from './routes/_authenticated/telemetry/activities'
 import { Route as AuthenticatedTelemetryAlertsRouteImport } from './routes/_authenticated/telemetry/alerts'
@@ -431,6 +432,11 @@ const AuthenticatedAnnouncementsIdRoute =
     path: '/announcements/$id',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedSpaceIdRoute = AuthenticatedSpaceIdRouteImport.update({
+  id: '/space/$id',
+  path: '/space/$id',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedTelemetryIndexRoute =
   AuthenticatedTelemetryIndexRouteImport.update({
     id: '/telemetry/',
@@ -638,6 +644,7 @@ export interface FileRoutesByFullPath {
   '/versions': typeof AuthenticatedVersionsRoute
   '/voice': typeof AuthenticatedVoiceRoute
   '/announcements/$id': typeof AuthenticatedAnnouncementsIdRoute
+  '/space/$id': typeof AuthenticatedSpaceIdRoute
   '/telemetry/activities': typeof AuthenticatedTelemetryActivitiesRoute
   '/telemetry/alerts': typeof AuthenticatedTelemetryAlertsRoute
   '/telemetry/announce': typeof AuthenticatedTelemetryAnnounceRoute
@@ -727,6 +734,7 @@ export interface FileRoutesByTo {
   '/voice': typeof AuthenticatedVoiceRoute
   '/': typeof AuthenticatedIndexRoute
   '/announcements/$id': typeof AuthenticatedAnnouncementsIdRoute
+  '/space/$id': typeof AuthenticatedSpaceIdRoute
   '/telemetry/activities': typeof AuthenticatedTelemetryActivitiesRoute
   '/telemetry/alerts': typeof AuthenticatedTelemetryAlertsRoute
   '/telemetry/announce': typeof AuthenticatedTelemetryAnnounceRoute
@@ -818,6 +826,7 @@ export interface FileRoutesById {
   '/_authenticated/voice': typeof AuthenticatedVoiceRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
   '/_authenticated/announcements/$id': typeof AuthenticatedAnnouncementsIdRoute
+  '/_authenticated/space/$id': typeof AuthenticatedSpaceIdRoute
   '/_authenticated/telemetry/activities': typeof AuthenticatedTelemetryActivitiesRoute
   '/_authenticated/telemetry/alerts': typeof AuthenticatedTelemetryAlertsRoute
   '/_authenticated/telemetry/announce': typeof AuthenticatedTelemetryAnnounceRoute
@@ -909,6 +918,7 @@ export interface FileRouteTypes {
     | '/versions'
     | '/voice'
     | '/announcements/$id'
+    | '/space/$id'
     | '/telemetry/activities'
     | '/telemetry/alerts'
     | '/telemetry/announce'
@@ -998,6 +1008,7 @@ export interface FileRouteTypes {
     | '/voice'
     | '/'
     | '/announcements/$id'
+    | '/space/$id'
     | '/telemetry/activities'
     | '/telemetry/alerts'
     | '/telemetry/announce'
@@ -1088,6 +1099,7 @@ export interface FileRouteTypes {
     | '/_authenticated/voice'
     | '/_authenticated/'
     | '/_authenticated/announcements/$id'
+    | '/_authenticated/space/$id'
     | '/_authenticated/telemetry/activities'
     | '/_authenticated/telemetry/alerts'
     | '/_authenticated/telemetry/announce'
@@ -1571,6 +1583,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAnnouncementsIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/space/$id': {
+      id: '/_authenticated/space/$id'
+      path: '/space/$id'
+      fullPath: '/space/$id'
+      preLoaderRoute: typeof AuthenticatedSpaceIdRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/telemetry/': {
       id: '/_authenticated/telemetry/'
       path: '/telemetry'
@@ -1803,6 +1822,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedVoiceRoute: typeof AuthenticatedVoiceRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedAnnouncementsIdRoute: typeof AuthenticatedAnnouncementsIdRoute
+  AuthenticatedSpaceIdRoute: typeof AuthenticatedSpaceIdRoute
   AuthenticatedTelemetryActivitiesRoute: typeof AuthenticatedTelemetryActivitiesRoute
   AuthenticatedTelemetryAlertsRoute: typeof AuthenticatedTelemetryAlertsRoute
   AuthenticatedTelemetryAnnounceRoute: typeof AuthenticatedTelemetryAnnounceRoute
@@ -1891,6 +1911,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedVoiceRoute: AuthenticatedVoiceRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
   AuthenticatedAnnouncementsIdRoute: AuthenticatedAnnouncementsIdRoute,
+  AuthenticatedSpaceIdRoute: AuthenticatedSpaceIdRoute,
   AuthenticatedTelemetryActivitiesRoute: AuthenticatedTelemetryActivitiesRoute,
   AuthenticatedTelemetryAlertsRoute: AuthenticatedTelemetryAlertsRoute,
   AuthenticatedTelemetryAnnounceRoute: AuthenticatedTelemetryAnnounceRoute,

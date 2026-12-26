@@ -7,6 +7,7 @@ import { duration, bytes } from '@/lib/format'
 import { useMe } from '@/hooks/use-me'
 import { Page, Section, Dot, GuildIcon, EmptyState } from '@/components/app/ui'
 import { BrandMark } from '@/components/app/brand-mark'
+import { pagesOf, quickActions, visibleSpaces } from '@/components/layout/nav'
 import { AuditList } from '@/features/audit/audit-list'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -35,7 +36,7 @@ function Dashboard() {
 
   if (isLoading || !data) {
     return (
-      <Page title='Vue d’ensemble'>
+      <Page title='Accueil'>
         <Skeleton className='h-24 w-full' />
         <Skeleton className='h-64 w-full' />
       </Page>
@@ -44,9 +45,12 @@ function Dashboard() {
 
   const { bot, app, network } = data
   const online = bot.ready
+  const spaces = visibleSpaces(can)
+  const pages = spaces.flatMap(pagesOf)
+  const actions = quickActions.flatMap((a) => { const page = pages.find((p) => p.url === a.url); return page ? [{ ...a, icon: page.icon }] : [] })
 
   return (
-    <Page title='Vue d’ensemble'>
+    <Page title='Accueil'>
       {/* Welcome banner in the server's colours: a dusk screenshot, the logo, the bot's heartbeat */}
       <section className='brackets relative isolate overflow-hidden rounded-xl border border-brand/25 bg-[#0e0b09] px-6 py-7 text-[#fff3e6] sm:px-8'>
         <img src='/brand/sunset-heli.webp' alt='' aria-hidden className='ken-burns absolute inset-0 -z-20 size-full object-cover object-[center_38%] opacity-85' />
@@ -62,6 +66,29 @@ function Dashboard() {
             </p>
           </div>
         </div>
+      </section>
+
+      {actions.length > 0 && (
+        <section aria-labelledby='home-actions' className='grid gap-3'>
+          <h2 id='home-actions' className='flex items-center gap-2.5 text-base font-semibold'><span aria-hidden className='slash' />Que veux-tu faire ?</h2>
+          <div className='flex flex-wrap gap-2'>
+            {actions.map((a) => <Button key={a.url} asChild variant='outline'><Link to={a.url}><a.icon className='text-primary dark:text-brand' /> {a.label}</Link></Button>)}
+          </div>
+        </section>
+      )}
+
+      <section aria-labelledby='home-spaces' className='grid gap-3'>
+        <h2 id='home-spaces' className='flex items-center gap-2.5 text-base font-semibold'><span aria-hidden className='slash' />Tous les espaces</h2>
+        <ul className='stagger grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+          {spaces.map((space) => (
+            <li key={space.id}>
+              <Link to='/space/$id' params={{ id: space.id }} className='lift grid h-full content-start gap-2 rounded-lg border bg-card p-4 transition-colors hover:border-primary/60 focus-visible:border-primary focus-visible:outline-none'>
+                <span className='flex items-center gap-2.5 font-display text-lg font-semibold tracking-[0.04em]'><space.icon className='size-5 text-primary dark:text-brand' aria-hidden />{space.title}</span>
+                <span className='text-sm text-muted-foreground'>{space.tagline}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
       </section>
 
       {/* Status strip: the one thing to check at a glance */}

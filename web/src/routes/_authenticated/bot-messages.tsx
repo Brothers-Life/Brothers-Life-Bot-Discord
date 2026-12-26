@@ -61,7 +61,7 @@ function BotMessagesPage() {
       <SeeAlso links={others(MESSAGES_SEE_ALSO, '/bot-messages')}>Ici : corriger un message déjà envoyé, d’où qu’il vienne.</SeeAlso>
       <div className='grid grid-cols-[minmax(0,1fr)] gap-6'>
         <form className='flex flex-wrap items-end gap-2 rounded-xl border bg-card p-4' onSubmit={(e) => { e.preventDefault(); if (link.trim()) void guard(() => load.mutate(link.trim())) }}>
-          <div className='grid min-w-56 flex-1 gap-1.5'>
+          <div className='grid min-w-full flex-1 gap-1.5 sm:min-w-56'>
             <Label htmlFor='bm-link'>Lien du message</Label>
             <Input id='bm-link' value={link} onChange={(e) => setLink(e.target.value)} placeholder='https://discord.com/channels/…' />
             <p className='text-xs text-muted-foreground'>Sur Discord : clic droit sur le message, puis « Copier le lien du message ».</p>
@@ -123,10 +123,10 @@ function Browser({ guilds, current, onOpen }: { guilds: GuildData[]; current: st
         <ul className='max-h-[60vh] divide-y overflow-y-auto'>
           {found.slice(0, shown).map((i) => (
             <li key={i.id}>
-              <button type='button' onClick={() => onOpen({ guildId, channelId: i.channelId, messageId: i.id })} aria-current={current === i.id ? 'page' : undefined} className='grid w-full gap-0.5 px-4 py-2.5 text-start transition-colors hover:bg-accent/40 aria-[current=page]:bg-primary/10'>
+              <button type='button' onClick={() => onOpen({ guildId, channelId: i.channelId, messageId: i.id })} aria-current={current === i.id ? 'page' : undefined} className='grid w-full grid-cols-[minmax(0,1fr)] gap-0.5 px-4 py-2.5 text-start transition-colors hover:bg-accent/40 aria-[current=page]:bg-primary/10'>
                 <span className='flex items-center gap-2 text-sm'>
                   <span className='size-2.5 shrink-0 rounded-full' style={{ background: i.color ?? 'var(--muted-foreground)' }} aria-hidden />
-                  <span className='line-clamp-2 min-w-0 break-words'>{i.text || (i.attachments ? 'Image ou fichier' : 'Sans texte')}</span>
+                  <span className='line-clamp-2 min-w-0 [overflow-wrap:anywhere]'>{i.text || (i.attachments ? 'Image ou fichier' : 'Sans texte')}</span>
                 </span>
                 <span className='truncate text-xs text-muted-foreground'>#{i.channelName ?? 'salon'} · {dateTime(i.createdAt)}</span>
               </button>

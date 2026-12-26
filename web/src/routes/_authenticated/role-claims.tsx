@@ -24,6 +24,9 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 
+// Selects fill their column and cut a long channel or role name instead of widening the page
+const FILL = 'min-w-0 [&>[data-slot=select-trigger]]:w-full [&>[data-slot=select-trigger]]:min-w-0 [&_[data-slot=select-value]]:!block [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate'
+
 export const Route = createFileRoute('/_authenticated/role-claims')({
   component: RoleClaimsPage,
 })
@@ -189,7 +192,7 @@ function Editor({ panel, guild, guilds, manage, onDirty, onOpen }: { panel?: Pan
           <label className='flex items-center gap-2 text-sm'><Switch checked={d.enabled} disabled={!manage} onCheckedChange={(enabled) => setD({ ...d, enabled })} /> En ligne sur Discord</label>
           <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
             <div className='grid gap-1.5'><Label htmlFor='rp-name'>Nom (dans le panel)</Label><Input id='rp-name' maxLength={60} value={d.name} disabled={!manage} onChange={(e) => setD({ ...d, name: e.target.value })} /></div>
-            <div className='grid gap-1.5'><Label>Salon</Label><ChannelSelect channels={guild.channels} value={d.channelId} disabled={!manage} onChange={(channelId) => setD({ ...d, channelId })} label='Salon du panneau' noneLabel='Choisir un salon' /></div>
+            <div className={`grid gap-1.5 ${FILL}`}><Label>Salon</Label><ChannelSelect channels={guild.channels} value={d.channelId} disabled={!manage} onChange={(channelId) => setD({ ...d, channelId })} label='Salon du panneau' noneLabel='Choisir un salon' /></div>
             <div className='grid gap-1.5'><Label htmlFor='rp-title'>Titre</Label><Input id='rp-title' maxLength={256} value={c.title} disabled={!manage} onChange={(e) => set({ title: e.target.value })} /></div>
             <div className='grid gap-1.5'><Label>Présentation des rôles</Label>
               <Select value={c.display} disabled={!manage} onValueChange={(v) => set({ display: v as Config['display'] })}>
@@ -217,7 +220,7 @@ function Editor({ panel, guild, guilds, manage, onDirty, onOpen }: { panel?: Pan
                 <li key={i} className='grid grid-cols-[minmax(0,1fr)] gap-4 p-4'>
                   <div className='flex flex-wrap items-end gap-2'>
                     <EmojiField value={e.emoji} label='Émoji du rôle' placeholder='🎭' disabled={!manage} onChange={(v) => setEntry(i, { emoji: v || null })} />
-                    <div className='grid min-w-48 flex-1 gap-1.5'>
+                    <div className={`grid flex-1 basis-40 gap-1.5 ${FILL}`}>
                       <Label>Rôle</Label>
                       <Select value={e.roleId || undefined} disabled={!manage} onValueChange={(roleId) => setEntry(i, { roleId })}>
                         <SelectTrigger aria-label='Rôle proposé' className='w-full'><SelectValue placeholder='Choisir un rôle' /></SelectTrigger>
@@ -286,7 +289,7 @@ function Editor({ panel, guild, guilds, manage, onDirty, onOpen }: { panel?: Pan
       {hasReview && (
         <Section title='Validation par le staff' description='Chaque demande arrive dans l’onglet Demandes et, si tu choisis un salon, sur Discord avec les boutons Accepter et Refuser. Personne ne valide sa propre demande.'>
           <div className='grid gap-4 p-4'>
-            <div className='grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2'>
+            <div className={`grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2 ${FILL}`}>
               <Select value={reviewGuildId} disabled={!manage} onValueChange={(v) => { setReviewGuildId(v); set({ review: null, reviewerRoleIds: [] }) }}>
                 <SelectTrigger aria-label='Serveur des demandes' className='w-full'><SelectValue /></SelectTrigger>
                 <SelectContent>{guilds.map((g) => <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>)}</SelectContent>
@@ -365,9 +368,9 @@ function Requests({ guild }: { guild: GuildData }) {
             return (
               <li key={x.id} className='flex flex-wrap items-start gap-3 px-4 py-3'>
                 <UserAvatar src={x.user?.avatar} name={name} />
-                <div className='grid min-w-48 flex-1 gap-1'>
+                <div className='grid min-w-0 flex-1 basis-48 gap-1 [overflow-wrap:anywhere]'>
                   <div className='flex flex-wrap items-center gap-2 font-medium'>{name}<Pill tone='accent'>@{x.roleName}</Pill><Pill tone={STATUS[x.status].tone}>{STATUS[x.status].label}</Pill></div>
-                  {x.answers.map((a, i) => <p key={i} className='text-sm break-words'><span className='text-muted-foreground'>{a.question}</span> {a.answer}</p>)}
+                  {x.answers.map((a, i) => <p key={i} className='text-sm'><span className='text-muted-foreground'>{a.question}</span> {a.answer}</p>)}
                   <p className='text-xs text-muted-foreground'>{dateTime(x.createdAt)}{x.days ? ` · pour ${x.days} j` : ''}{x.reviewer ? ` · par ${x.reviewer.name}` : ''}{x.reason ? ` · ${x.reason}` : ''}</p>
                 </div>
                 {x.status === 'pending' && can('roleclaims.review') && (x.userId !== me?.user.id || me?.isOwner) && (

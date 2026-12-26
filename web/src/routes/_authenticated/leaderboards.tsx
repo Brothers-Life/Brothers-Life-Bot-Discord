@@ -21,6 +21,9 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 
+// Selects fill their column and cut a long channel or role name instead of widening the page
+const FILL = 'min-w-0 [&>[data-slot=select-trigger]]:w-full [&>[data-slot=select-trigger]]:min-w-0 [&_[data-slot=select-value]]:!block [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate'
+
 export const Route = createFileRoute('/_authenticated/leaderboards')({
   component: LeaderboardsPage,
 })
@@ -211,7 +214,7 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
     <label className='flex items-center gap-2 text-sm'><Switch checked={checked} disabled={!manage || disabled} onCheckedChange={onChange} /> {label}</label>
   )
   const roleSelect = (value: string, onChange: (id: string) => void) => (
-    <div className='grid min-w-48 flex-1 gap-1.5'>
+    <div className={`grid flex-1 basis-40 gap-1.5 ${FILL}`}>
       <Label>Rôle</Label>
       <Select value={value || undefined} disabled={!manage} onValueChange={onChange}>
         <SelectTrigger aria-label='Rôle donné' className='w-full'><SelectValue placeholder='Choisir un rôle' /></SelectTrigger>
@@ -240,7 +243,7 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
           {toggle('En ligne sur Discord', d.enabled, (enabled) => setD({ ...d, enabled }))}
           <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
             <div className='grid gap-1.5'><Label htmlFor='lb-name'>Nom</Label><Input id='lb-name' maxLength={80} value={d.name} disabled={!manage} onChange={(e) => setD({ ...d, name: e.target.value })} /></div>
-            <div className='grid gap-1.5'><Label>Salon</Label><ChannelSelect channels={guild.channels} value={d.channelId} disabled={!manage} onChange={(channelId) => setD({ ...d, channelId })} label='Salon du classement' noneLabel='Choisir un salon' /></div>
+            <div className={`grid gap-1.5 ${FILL}`}><Label>Salon</Label><ChannelSelect channels={guild.channels} value={d.channelId} disabled={!manage} onChange={(channelId) => setD({ ...d, channelId })} label='Salon du classement' noneLabel='Choisir un salon' /></div>
           </div>
           <div className='grid gap-1.5'><Label htmlFor='lb-text'>Description</Label><Textarea id='lb-text' rows={2} maxLength={1000} value={c.description} disabled={!manage} onChange={(e) => set({ description: e.target.value })} /></div>
           <div className='grid gap-1.5'><Label htmlFor='lb-prize'>Lot à gagner (facultatif)</Label><Input id='lb-prize' maxLength={300} value={c.prize} disabled={!manage} placeholder='Un véhicule, 100 000 $…' onChange={(e) => set({ prize: e.target.value })} /><p className='text-xs text-muted-foreground'>Remis à la main : le panel te prévient à la fin.</p></div>
@@ -308,7 +311,7 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
 
       <Section title='Annonces'>
         <div className='grid grid-cols-[minmax(0,1fr)] gap-4 p-4'>
-          <div className='grid gap-1.5 sm:max-w-sm'><Label>Salon des annonces</Label><ChannelSelect channels={guild.channels} value={c.announceChannelId} disabled={!manage} onChange={(announceChannelId) => set({ announceChannelId })} label='Salon des annonces' noneLabel='Le salon du classement' /></div>
+          <div className={`grid gap-1.5 sm:max-w-sm ${FILL}`}><Label>Salon des annonces</Label><ChannelSelect channels={guild.channels} value={c.announceChannelId} disabled={!manage} onChange={(announceChannelId) => set({ announceChannelId })} label='Salon des annonces' noneLabel='Le salon du classement' /></div>
           {ends && toggle('Annoncer les résultats', c.announceResults, (announceResults) => set({ announceResults }))}
           {ends && toggle('Mentionner les gagnants', c.pingWinners, (pingWinners) => set({ pingWinners }), !c.announceResults)}
           {toggle('Annoncer quand le n° 1 se fait dépasser', c.overtake.enabled, (enabled) => set({ overtake: { ...c.overtake, enabled } }))}
@@ -408,9 +411,8 @@ function MetricsPicker({ catalog, who, value, saved, manage, onChange }: { catal
               <span className='min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]'>{m?.label ?? `${chosen.key} (absente)`}</span>
               {m?.best && <Pill tone='info'>Record</Pill>}
               {value.length > 1 && (
-                <label className='flex items-center gap-1.5 text-xs text-muted-foreground'>1 {m?.unit || 'unité'} =
+                <label className='flex items-center gap-1.5 text-xs text-muted-foreground'>Points par unité
                   <Input type='number' min={0} step='any' className='h-8 w-20' disabled={!manage} value={chosen.weight} onChange={(e) => onChange(value.map((x) => (x.key === chosen.key ? { ...x, weight: Number(e.target.value) } : x)))} />
-                  pts
                 </label>
               )}
               {manage && <Button size='icon' variant='ghost' aria-label={`Retirer ${m?.label ?? chosen.key}`} onClick={() => onChange(value.filter((x) => x.key !== chosen.key))}><X /></Button>}

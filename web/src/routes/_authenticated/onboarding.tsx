@@ -258,11 +258,11 @@ function Editor({ guildId, data }: { guildId: string; data: OnboardingPayload })
                 Bouton d’acceptation
               </label>
               <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
-                <div className='grid gap-1.5'>
+                <div className='grid content-start gap-1.5'>
                   <Label>Salon</Label>
                   <ChannelSelect channels={data.channels} value={config.rules.channelId} disabled={!manage} onChange={(v) => set('rules', { channelId: v, messageId: v === config.rules.channelId ? config.rules.messageId : null })} label='Salon du règlement' />
                 </div>
-                <div className='grid grid-cols-[auto_minmax(0,1fr)_8rem] gap-2'>
+                <div className='grid grid-cols-[auto_minmax(0,1fr)] content-start gap-2'>
                   <div className='grid gap-1.5'>
                     <Label htmlFor='r-emoji'>Émoji</Label>
                     <EmojiField id='r-emoji' value={config.rules.buttonEmoji} disabled={!manage} onChange={(v) => set('rules', { buttonEmoji: v })} />
@@ -271,7 +271,7 @@ function Editor({ guildId, data }: { guildId: string; data: OnboardingPayload })
                     <Label htmlFor='r-label'>Texte du bouton</Label>
                     <Input id='r-label' value={config.rules.buttonLabel} maxLength={80} disabled={!manage} onChange={(e) => set('rules', { buttonLabel: e.target.value })} />
                   </div>
-                  <div className='grid gap-1.5'>
+                  <div className='col-span-2 grid gap-1.5'>
                     <Label>Couleur</Label>
                     <ButtonStylePicker value={config.rules.buttonStyle} disabled={!manage} text={config.rules.buttonLabel || undefined} onChange={(v) => set('rules', { buttonStyle: v })} />
                   </div>

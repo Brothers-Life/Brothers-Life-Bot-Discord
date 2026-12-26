@@ -21,6 +21,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 
+// Selects fill their column and cut a long channel or role name instead of widening the page
+const FILL = 'min-w-0 [&>[data-slot=select-trigger]]:w-full [&>[data-slot=select-trigger]]:min-w-0 [&_[data-slot=select-value]]:!block [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate'
+
 export const Route = createFileRoute('/_authenticated/city-life')({
   component: CityLifePage,
 })
@@ -125,7 +128,7 @@ function Editor({ data }: { data: Data }) {
             {crowd.targets.map((t, i) => {
               const guild = data.guilds.find((g) => g.id === t.guildId)
               return (
-                <div key={i} className='grid grid-cols-[minmax(0,1fr)] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]'>
+                <div key={i} className={`grid grid-cols-[minmax(0,1fr)] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] ${FILL}`}>
                   <Select value={t.guildId || undefined} disabled={!manage} onValueChange={(guildId) => setTarget(i, { guildId, channelId: '', roleId: null })}>
                     <SelectTrigger aria-label='Serveur' className='w-full'><SelectValue placeholder='Serveur' /></SelectTrigger>
                     <SelectContent>{data.guilds.map((g) => <SelectItem key={g.id} value={g.id}>{g.name}</SelectItem>)}</SelectContent>
@@ -138,7 +141,7 @@ function Editor({ data }: { data: Data }) {
                       {guild?.roles.filter((r) => r.id !== guild.id).map((r) => <SelectItem key={r.id} value={r.id}>@{r.name}</SelectItem>)}
                     </SelectContent>
                   </Select>
-                  {manage && <Button size='icon' variant='danger-ghost' aria-label='Retirer le salon' onClick={() => setCrowd({ targets: crowd.targets.filter((_, k) => k !== i) })}><X /></Button>}
+                  {manage && <Button size='icon' variant='danger-ghost' className='justify-self-end' aria-label='Retirer le salon' onClick={() => setCrowd({ targets: crowd.targets.filter((_, k) => k !== i) })}><X /></Button>}
                 </div>
               )
             })}
@@ -185,7 +188,7 @@ function Editor({ data }: { data: Data }) {
               <Input id='cl-days' type='number' min={3} max={90} value={away.days} disabled={!manage} onChange={(e) => setAway({ days: Number(e.target.value) || 0 })} onBlur={() => setAway({ days: Math.max(3, Math.min(90, away.days || 14)) })} />
               <p className='text-xs text-muted-foreground'>Les absences de plus de 30 jours au-delà sont laissées tranquilles.</p>
             </div>
-            <div className='grid content-start gap-1.5'>
+            <div className={`grid content-start gap-1.5 ${FILL}`}>
               <Label>Salon des tickets (facultatif)</Label>
               <ChannelSelect channels={awayGuild?.channels ?? []} value={away.ticketChannelId} disabled={!manage || !awayGuild} onChange={(ticketChannelId) => setAway({ ticketChannelId })} label='Salon des tickets' noneLabel='Aucun' />
               <p className='text-xs text-muted-foreground'>Proposé à qui répond « {data.answers.someone} ».</p>

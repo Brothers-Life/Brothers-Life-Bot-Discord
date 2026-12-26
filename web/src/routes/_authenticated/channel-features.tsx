@@ -21,6 +21,9 @@ import { MarkdownTextarea } from '@/components/app/markdown-toolbar'
 import { EMPTY_EMBED, EmbedFields, cleanEmbed } from '@/features/announcements/embed-editor'
 import { DuplicateButton } from '@/components/app/duplicate-button'
 
+// Selects fill their column and cut a long channel or role name instead of widening the page
+const FILL = 'min-w-0 [&>[data-slot=select-trigger]]:w-full [&>[data-slot=select-trigger]]:min-w-0 [&_[data-slot=select-value]]:!block [&_[data-slot=select-value]]:min-w-0 [&_[data-slot=select-value]]:truncate'
+
 export const Route = createFileRoute('/_authenticated/channel-features')({
   component: ChannelFeaturesPage,
 })
@@ -166,7 +169,7 @@ function FeatureRow({ feature: f, guild, label, manage, onEdit, onDuplicate }: {
               if (count === '') return
               if (await confirm({ title: `Remettre le compteur à ${count} ?`, desc: `Le prochain nombre attendu dans ce salon sera ${Number(count) + 1}. Le compte actuel est perdu.`, confirmText: 'Remettre le compteur', destructive: true })) setCountM.mutate(Number(count))
             }}>
-              <Input type='number' min={0} value={count} onChange={(e) => setCount(e.target.value)} placeholder='Remettre à…' aria-label='Remettre le compteur à' className='h-8 w-28' />
+              <Input type='number' min={0} value={count} onChange={(e) => setCount(e.target.value)} placeholder='Remettre à…' aria-label='Remettre le compteur à' className='h-8 w-36' />
               <Button size='icon' variant='ghost' type='submit' aria-label='Remettre le compteur' disabled={count === '' || setCountM.isPending}><RotateCcw /></Button>
               {dialog}
             </form>
@@ -208,7 +211,7 @@ function FeatureDialog({ guild, kind, label, feature, onClose }: { guild: GuildD
           <DialogDescription>{KIND_INFO[kind].hint}</DialogDescription>
         </DialogHeader>
         <div className='grid gap-4'>
-          <div className='grid gap-1.5'>
+          <div className={`grid gap-1.5 ${FILL}`}>
             <Label>Salon</Label>
             {feature ? <p className='text-sm'>#{guild.channels.find((ch) => ch.id === feature.channelId)?.name}</p> : <ChannelSelect channels={channels} value={channelId} onChange={setChannelId} label='Salon' noneLabel='Choisir un salon' />}
             {kind === 'autopublish' && !channels.length && <p className='text-xs text-warning'>Aucun salon d’annonces sur ce serveur (Paramètres du serveur, Communauté).</p>}
