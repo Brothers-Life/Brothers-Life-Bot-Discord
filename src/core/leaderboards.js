@@ -1,7 +1,7 @@
 import { definePermission } from './permissions.js';
 import { ForbiddenError, NotFoundError, ValidationError } from './errors.js';
 import { zonedParts, zonedTime } from './recurrence.js';
-import { createLeaderboardMetrics, isGameMetric, needsBaseline } from './leaderboardMetrics.js';
+import { createLeaderboardMetrics, GAME_RESET, isGameMetric, needsBaseline } from './leaderboardMetrics.js';
 import { dayOf } from './stats.js';
 
 definePermission('leaderboards.view', { label: 'Voir les classements et concours', category: 'Classements' });
@@ -15,15 +15,17 @@ const FOREVER = Number.MAX_SAFE_INTEGER;
 const SNOWFLAKE = /^\d{17,20}$/;
 const COLOR = /^#[0-9a-f]{6}$/i;
 const MAX_BOARDS = 25;
-// The game starts its weeks and months at 6 in the morning: the rankings follow it
-const ROLL_HOUR = 6;
+// The arrows compare with the places of the morning
+const MORNING = 6 * HOUR;
 // The last figures of a week or a month reach the bot a few minutes after its end
-const SETTLE_MS = 10 * MINUTE;
-const OVERTAKE_WAIT = 20 * MINUTE;
+const SETTLE_MINUTES = 10;
 const SYSTEM = Object.freeze({ id: 'leaderboards', source: 'system' });
 // Rewards go to anyone: a role with staff permissions or tied to a rank is refused, whoever sets it
 const ROLE_CHECK = { id: 'leaderboards', isOwner: false, can: () => true };
-export const CYCLES = { day: 'Chaque jour', week: 'Chaque semaine', month: 'Chaque mois', all: 'Depuis toujours', once: 'Concours daté' };
+export const CYCLES = { day: 'Chaque jour', week: 'Chaque semaine', month: 'Chaque mois', all: 'Depuis toujours', custom: 'Durée au choix', once: 'Concours daté' };
+const DAYS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
+// Longest length of a round, by unit
+const UNITS = { hours: 720, days: 365, weeks: 52 };
 
 const int = (value, min, max, fallback) => {
 	const n = Math.round(Number(value));
@@ -42,7 +44,14 @@ export function normalizeBoardConfig(input = {}) {
 	}));
 	if (!metrics.length) throw new ValidationError('Choisis au moins une donnée à classer.');
 	const cycle = Object.hasOwn(CYCLES, input.cycle) ? input.cycle : 'week';
-	const startsAt = cycle === 'once' && Number(input.startsAt) > 0 ? Math.round(Number(input.startsAt)) : null;
+	const moment = value => (Number(value) > 0 && Number(value) < 8e15 ? Math.round(Number(value)) : null);
+	const recurring = cycle !== 'once' && cycle !== 'all';
+	// Of a contest, or of the first round of a free length: the next ones follow each other from there
+	const startsAt = cycle === 'once' || cycle === 'custom' ? moment(input.startsAt) : null;
+	const untilAt = recurring ? moment(input.untilAt) : null;
+	if (untilAt && startsAt && untilAt <= startsAt) throw new ValidationError('La date d’arrêt doit être après le début.');
+	const clocked = ['day', 'week', 'month'].includes(cycle);
+	const unit = Object.hasOwn(UNITS, input.every?.unit) ? input.every.unit : 'days';
 	const endsAt = cycle === 'once' ? Math.round(Number(input.endsAt)) : null;
 	if (cycle === 'once' && !(endsAt > 0)) throw new ValidationError('Choisis la date de fin du concours.');
 	if (cycle === 'once' && startsAt && endsAt <= startsAt) throw new ValidationError('La fin du concours doit être après son début.');
@@ -50,6 +59,20 @@ export function normalizeBoardConfig(input = {}) {
 	return {
 		who: ['players', 'gangs', 'jobs'].includes(input.who) ? input.who : 'players',
 		metrics, cycle, startsAt, endsAt, winners,
+		// When the counters start again (Paris). weekday: 0 = Sunday
+		reset: {
+			hour: clocked ? int(input.reset?.hour ?? undefined, 0, 23, GAME_RESET.hour) : GAME_RESET.hour,
+			minute: clocked ? int(input.reset?.minute ?? undefined, 0, 59, 0) : 0,
+			weekday: cycle === 'week' ? int(input.reset?.weekday ?? undefined, 0, 6, GAME_RESET.weekday) : GAME_RESET.weekday,
+			monthday: cycle === 'month' ? int(input.reset?.monthday ?? undefined, 1, 28, 1) : 1,
+		},
+		every: cycle === 'custom' ? { n: int(input.every?.n ?? undefined, 1, UNITS[unit], 3), unit } : { n: 3, unit: 'days' },
+		// No new round from this date on
+		untilAt,
+		// Started again by hand at this moment
+		resetAt: cycle === 'once' ? null : moment(input.resetAt),
+		// Wait before the results: the game sends its last figures late
+		settleMinutes: int(input.settleMinutes ?? undefined, 0, 120, cycle === 'week' || cycle === 'month' ? SETTLE_MINUTES : 0),
 		// Discord activity counted on this server only, or on the whole network
 		scope: input.scope === 'network' ? 'network' : 'guild',
 		// Companies: only some kinds or some of them; both empty = all
@@ -64,12 +87,12 @@ export function normalizeBoardConfig(input = {}) {
 		// Only people with a Discord account linked to the game, and still on the server
 		membersOnly: input.membersOnly !== false,
 		excludedRoleIds: idsOf(input.excludedRoleIds),
-		refreshMinutes: int(input.refreshMinutes, 5, 120, 10),
+		refreshMinutes: int(input.refreshMinutes, 2, 1440, 10),
 		announceChannelId: idOf(input.announceChannelId),
 		announceResults: input.announceResults !== false,
 		pingWinners: input.pingWinners !== false,
-		overtake: { enabled: Boolean(input.overtake?.enabled), ping: Boolean(input.overtake?.ping) },
-		lastCallHours: int(input.lastCallHours, 0, 72, 0),
+		overtake: { enabled: Boolean(input.overtake?.enabled), ping: Boolean(input.overtake?.ping), waitMinutes: int(input.overtake?.waitMinutes ?? undefined, 1, 1440, 20) },
+		lastCallHours: int(input.lastCallHours, 0, 168, 0),
 		// Role of a place, worn until the next result
 		rewards: (Array.isArray(input.rewards) ? input.rewards : []).filter(r => idOf(r?.roleId)).slice(0, 10).map(r => ({ place: int(r.place, 1, 10, 1), roleId: String(r.roleId) })),
 		// Role given as soon as a score is reached during the round
@@ -78,18 +101,53 @@ export function normalizeBoardConfig(input = {}) {
 	};
 }
 
-// The round a moment belongs to. Weeks start on Monday, everything at 6 in the morning.
+// "Chaque vendredi à 18 h 30"
+export function rhythmLabel({ cycle, reset, every }) {
+	const time = `${reset.hour} h${reset.minute ? ` ${String(reset.minute).padStart(2, '0')}` : ''}`;
+	if (cycle === 'day') return `Chaque jour à ${time}`;
+	if (cycle === 'week') return `Chaque ${DAYS[reset.weekday]} à ${time}`;
+	if (cycle === 'month') return `Le ${reset.monthday === 1 ? '1er' : reset.monthday} du mois à ${time}`;
+	if (cycle !== 'custom') return CYCLES[cycle];
+	const [all, name] = { hours: ['Toutes', 'heures'], days: ['Tous', 'jours'], weeks: ['Toutes', 'semaines'] }[every.unit];
+	return `${all} les ${every.n > 1 ? `${every.n} ` : ''}${name}`;
+}
+
+// The round a moment belongs to. By default weeks start on Monday, everything at 6 in the morning, like the game.
 // period: name of the same period in the game's own statistics
-export function roundAt(cycle, now) {
+export function roundAt(cycle, now, reset = GAME_RESET) {
 	if (cycle === 'all') return { from: 0, to: FOREVER, toDay: '9999-12-31', period: 'all' };
+	const clock = reset.hour * 60 + reset.minute;
 	const wall = zonedParts(now, TZ);
-	const p = zonedParts(Date.UTC(wall.year, wall.month - 1, wall.day - (wall.hour < ROLL_HOUR ? 1 : 0), 12), 'UTC');
-	const start = cycle === 'month' ? [p.year, p.month, 1] : [p.year, p.month, p.day - (cycle === 'week' ? (p.weekday + 6) % 7 : 0)];
-	const end = cycle === 'month' ? [p.year, p.month + 1, 1] : [p.year, p.month, start[2] + (cycle === 'week' ? 7 : 1)];
-	const from = zonedTime(...start, ROLL_HOUR, 0, TZ);
-	const to = zonedTime(...end, ROLL_HOUR, 0, TZ);
+	const around = (shift) => {
+		const p = zonedParts(Date.UTC(wall.year, wall.month - 1, wall.day + shift, 12), 'UTC');
+		const start = cycle === 'month'
+			? [p.year, p.month - (p.day < reset.monthday ? 1 : 0), reset.monthday]
+			: [p.year, p.month, p.day - (cycle === 'week' ? (p.weekday - reset.weekday + 7) % 7 : 0)];
+		const end = cycle === 'month' ? [start[0], start[1] + 1, start[2]] : [start[0], start[1], start[2] + (cycle === 'week' ? 7 : 1)];
+		return { from: zonedTime(...start, reset.hour, reset.minute, TZ), to: zonedTime(...end, reset.hour, reset.minute, TZ) };
+	};
+	const today = wall.hour * 60 + wall.minute < clock ? -1 : 0;
+	let { from, to } = around(today);
+	// Reset during the hour that the time change skips or repeats
+	if (now < from) ({ from, to } = around(today - 1));
+	else if (now >= to) ({ from, to } = around(today + 1));
 	const day = dayOf(from).replaceAll('-', '');
-	return { from, to, toDay: dayOf(to - DAY), period: cycle === 'month' ? `m${day.slice(0, 6)}` : `w${day}` };
+	return { from, to, toDay: dayOf(to - clock * MINUTE - 2 * HOUR), period: cycle === 'month' ? `m${day.slice(0, 6)}` : `w${day}` };
+}
+
+// Rounds of a free length, one after the other from the first. Days keep their hour when the time changes
+export function customRoundAt({ every, startsAt }, now) {
+	if (every.unit === 'hours') {
+		const from = startsAt + Math.floor((now - startsAt) / (every.n * HOUR)) * every.n * HOUR;
+		return { from, to: from + every.n * HOUR };
+	}
+	const days = every.n * (every.unit === 'weeks' ? 7 : 1);
+	const p = zonedParts(startsAt, TZ);
+	const start = k => zonedTime(p.year, p.month, p.day + k * days, p.hour, p.minute, TZ);
+	let k = Math.floor((now - startsAt) / (days * DAY));
+	while (start(k) > now) k--;
+	while (start(k + 1) <= now) k++;
+	return { from: start(k), to: start(k + 1) };
 }
 
 export function createLeaderboards({ db, network, audit, executor, members, mirror, notify = async () => undefined, logger = console, now = Date.now }) {
@@ -146,14 +204,16 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 
 	async function windowOf(board, round) {
 		const { cycle } = board.config;
-		if (cycle === 'all') return roundAt('all', now());
-		if (cycle === 'once') return { from: round.startsAt, to: round.endsAt, toDay: dayOf(round.endsAt), period: 'all' };
-		return roundAt(cycle, round.startsAt);
+		const own = { from: round.startsAt, to: round.endsAt ?? FOREVER, toDay: round.endsAt ? dayOf(round.endsAt) : '9999-12-31', period: 'all' };
+		if (cycle === 'once' || cycle === 'custom') return own;
+		const whole = roundAt(cycle, round.startsAt, board.config.reset);
+		// Started again by hand in the middle of its period
+		return whole.from === round.startsAt ? whole : { ...own, partial: true };
 	}
 
 	// Ranking of a round, people left out removed, ties kept in their previous order
 	async function rank(guildId, config, window, baseline, previous = {}, strict = false) {
-		const entries = await metrics.compute(config, { ...window, baseline, now: now(), strict, guildId: config.scope === 'network' ? null : guildId });
+		const entries = await metrics.compute({ ...config, partial: window.partial }, { ...window, baseline, now: now(), strict, guildId: config.scope === 'network' ? null : guildId });
 		let kept = entries.filter(e => e.value >= config.minScore);
 		if (config.who === 'players') {
 			const here = config.membersOnly ? new Map((await executor.listMembers(guildId)).filter(m => !m.bot).map(m => [m.id, m])) : null;
@@ -258,6 +318,8 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 		if (!(await q.finish.run('ended', JSON.stringify(results), now(), round.id)).changes) return;
 		const reason = `Classement « ${board.name} »`;
 		const winners = results.slice(0, board.config.winners);
+		// No other round after this one
+		const over = board.config.cycle === 'once' || Boolean(board.config.untilAt && round.endsAt >= board.config.untilAt);
 		const wanted = new Set();
 		if (board.config.who === 'players') {
 			for (const { place, roleId } of board.config.rewards) {
@@ -271,7 +333,7 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 				await giveRole(board, userId, roleId, reason).catch(error => logger.warn(`Ranking #${board.id}: reward not given:`, error.message));
 			}
 			await q.rewards.run(JSON.stringify([...wanted]), round.id);
-			if (board.config.tiersTemporary && board.config.cycle !== 'once') await takeAll(board, round.tiers.filter(key => !wanted.has(key)), reason);
+			if (board.config.tiersTemporary && !over) await takeAll(board, round.tiers.filter(key => !wanted.has(key)), reason);
 		}
 		const titles = winners.length ? (await q.roundsOf.all(board.id, 200)).map(toRound).filter(r => r.results[0]?.key === winners[0].key).length : 0;
 		if (board.config.announceResults) {
@@ -284,7 +346,7 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 					winners.length > 1 && results[1] ? `\nÉcart entre le 1er et le 2e : ${fmt(Math.round((results[0].value - results[1].value) * 100) / 100, unit)}.` : '',
 					titles > 1 ? `👑 ${titles}e victoire pour ${nameOf(winners[0])}.` : '',
 					winners.length && board.config.prize ? `\n🎁 **À gagner :** ${board.config.prize}` : '',
-					['day', 'week', 'month'].includes(board.config.cycle) ? '\nLes compteurs repartent de zéro : à toi de jouer.' : '',
+					!over ? '\nLes compteurs repartent de zéro : à toi de jouer.' : '',
 				].filter(Boolean).join('\n'),
 			}, board.config.pingWinners ? winners.map(w => w.userId).filter(Boolean) : []);
 		}
@@ -296,8 +358,8 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 		// The new round starts without the ranks of the old one
 		board.state = { hash: board.state.hash };
 		await q.state.run(JSON.stringify(board.state), board.id);
-		// A contest has no next round: its message stays on the final ranking
-		if (board.config.cycle === 'once') await publish(board, round, entries, { force: true });
+		// No next round: the message stays on the final ranking
+		if (over) await publish(board, round, entries, { force: true });
 	}
 
 	// The open round of a board, started when it is time; null when there is nothing to count (contest to come or over)
@@ -308,6 +370,7 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 		const at = now();
 		let start;
 		let end = null;
+		let partial = false;
 		if (cycle === 'once') {
 			start = board.config.startsAt ?? board.updatedAt;
 			end = board.config.endsAt;
@@ -317,11 +380,15 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 			if (last && last.startsAt >= start) start = at;
 		}
 		else {
-			const window = roundAt(cycle, at);
-			start = window.from;
+			const { startsAt, untilAt, resetAt, reset } = board.config;
+			if (startsAt && at < startsAt) return null;
+			const window = cycle === 'custom' ? customRoundAt(board.config, at) : roundAt(cycle, at, reset);
+			start = Math.max(window.from, resetAt ?? 0);
 			end = cycle === 'all' ? null : window.to;
+			partial = start !== window.from;
+			if (untilAt && start >= untilAt) return null;
 		}
-		const baseline = await metrics.baseline(board.config, start, at, board.config.scope === 'network' ? null : board.guildId);
+		const baseline = await metrics.baseline({ ...board.config, partial }, start, at, board.config.scope === 'network' ? null : board.guildId);
 		await q.start.run(board.id, board.guildId, start, end, JSON.stringify(baseline));
 		return toRound(await q.open.get(board.id));
 	}
@@ -330,7 +397,7 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 		const [first] = entries;
 		const old = board.state.leader;
 		if (!first) return;
-		if (old && old !== first.key && board.config.overtake.enabled && now() - (board.state.overtakenAt ?? 0) >= OVERTAKE_WAIT) {
+		if (old && old !== first.key && board.config.overtake.enabled && now() - (board.state.overtakenAt ?? 0) >= board.config.overtake.waitMinutes * MINUTE) {
 			const loser = entries.find(e => e.key === old);
 			if (loser) {
 				const gap = fmt(Math.round((first.value - loser.value) * 100) / 100, unit);
@@ -379,7 +446,8 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 			return;
 		}
 		let round = await currentRound(board);
-		const settle = ['week', 'month'].includes(board.config.cycle) ? SETTLE_MS : 0;
+		// Never so long that the next round would be over before it opens
+		const settle = round?.endsAt ? Math.min(board.config.settleMinutes * MINUTE, (round.endsAt - round.startsAt) / 2) : 0;
 		if (round?.endsAt && now() >= round.endsAt + settle) {
 			await finish(board, round);
 			board = await boardOrThrow(id);
@@ -392,7 +460,7 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 		const entries = await rank(board.guildId, board.config, await windowOf(board, round), round.baseline, board.state.ranks);
 		const unit = await unitOf(board.config);
 		await overtaken(board, entries, unit);
-		const today = dayOf(now() - ROLL_HOUR * HOUR);
+		const today = dayOf(now() - MORNING);
 		if (board.state.day !== today) Object.assign(board.state, { day: today, dayRanks: board.state.ranks ?? null });
 		board.state.ranks = Object.fromEntries(entries.slice(0, 200).map(e => [e.key, e.rank]));
 		board.state.refreshedAt = now();
@@ -426,11 +494,11 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 
 	const publicBoard = async (board) => {
 		const round = toRound(await q.open.get(board.id));
-		return { ...board, state: undefined, unit: await unitOf(board.config), round: round && { startsAt: round.startsAt, endsAt: round.endsAt } };
+		return { ...board, state: undefined, rhythm: rhythmLabel(board.config), unit: await unitOf(board.config), round: round && { startsAt: round.startsAt, endsAt: round.endsAt } };
 	};
 
 	// What a change of these settings makes wrong: the totals noted at the start no longer match
-	const counting = c => JSON.stringify([c.who, c.metrics.map(m => m.key).sort(), c.cycle, c.scope, c.startsAt]);
+	const counting = c => JSON.stringify([c.who, c.metrics.map(m => m.key).sort(), c.cycle, c.scope, c.startsAt, c.reset, c.every]);
 
 	const service = {
 		async catalog(actor) {
@@ -461,6 +529,9 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 			if (enabled && !channelId) throw new ValidationError('Choisis le salon du classement.');
 			if (channelId && !await executor.getTextChannel(guildId, channelId)) throw new ValidationError('Le bot ne peut pas écrire dans ce salon.');
 			if (config.cycle === 'once' && enabled && config.endsAt <= now() && config.endsAt !== previous?.config.endsAt) throw new ValidationError('La fin du concours doit être dans le futur.');
+			if (enabled && config.untilAt && config.untilAt <= now() && config.untilAt !== previous?.config.untilAt) throw new ValidationError('La date d’arrêt doit être dans le futur.');
+			if (config.cycle === 'custom' && !config.startsAt) config.startsAt = Math.floor(now() / MINUTE) * MINUTE;
+			config.resetAt = config.cycle === 'once' ? null : previous?.config.resetAt ?? null;
 			await check(actor, guildId, config, previous?.config);
 			if (!previous && (await q.ofGuild.all(guildId)).length >= MAX_BOARDS) throw new ValidationError(`${MAX_BOARDS} classements au maximum par serveur.`);
 			const row = { name, enabled: enabled ? 1 : 0, channelId, config: JSON.stringify(config), at: now() };
@@ -487,7 +558,7 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 			if (previous) await locked(id, apply);
 			else await apply();
 			const board = await boardOrThrow(id);
-			await record(actor, previous ? 'update' : 'create', board, { rythme: CYCLES[config.cycle] });
+			await record(actor, previous ? 'update' : 'create', board, { rythme: rhythmLabel(config) });
 			return publicBoard(board);
 		},
 
@@ -512,17 +583,19 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 			return publicBoard(await boardOrThrow(id));
 		},
 
-		// The round ends now: results, rewards, then a new one for the recurring rankings at their next start
+		// The round ends now: results, rewards, and for the recurring rankings a new one at once, until their usual end
 		async endNow(actor, id) {
 			need(actor, 'leaderboards.manage');
 			await locked(id, async () => {
 				const board = await boardOrThrow(id);
 				const round = toRound(await q.open.get(id));
 				if (!round) throw new ValidationError('Aucune manche en cours.');
-				if (board.config.cycle !== 'once') throw new ValidationError('Seul un concours daté se termine à la main : les autres suivent leur rythme.');
+				const contest = board.config.cycle === 'once';
+				if (!contest && !board.enabled) throw new ValidationError('Remets d’abord le classement en ligne.');
 				round.endsAt = now();
 				await finish(board, round, actor);
-				await q.update.run({ id, name: board.name, enabled: board.enabled ? 1 : 0, channelId: board.channelId, config: JSON.stringify({ ...board.config, endsAt: now() }), at: now() });
+				await q.update.run({ id, name: board.name, enabled: board.enabled ? 1 : 0, channelId: board.channelId, config: JSON.stringify({ ...board.config, ...(contest ? { endsAt: round.endsAt } : { resetAt: round.endsAt }) }), at: now() });
+				if (!contest) await refresh(id, { force: true });
 			});
 			return publicBoard(await boardOrThrow(id));
 		},
@@ -537,7 +610,7 @@ export function createLeaderboards({ db, network, audit, executor, members, mirr
 			const readable = cycle => !chosen.some(m => needsBaseline(m, cycle));
 			const asked = config.cycle === 'month' || config.cycle === 'all' ? config.cycle : 'week';
 			const cycle = [asked, 'week'].find(readable) ?? 'all';
-			const entries = await rank(guildId, { ...config, cycle }, roundAt(cycle, now()), {});
+			const entries = await rank(guildId, { ...config, cycle, reset: GAME_RESET }, roundAt(cycle, now()), {});
 			return { cycle, unit: await unitOf(config), total: entries.length, entries: await dressed(guildId, config, entries.slice(0, 10)) };
 		},
 

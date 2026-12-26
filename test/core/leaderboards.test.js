@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { withNetwork, ALICE, BOB, MAIN } from '../helpers.js';
 import { createFivemMirror } from '../../src/core/fivem/mirror.js';
 import { needsBaseline } from '../../src/core/leaderboardMetrics.js';
-import { createLeaderboards, normalizeBoardConfig, roundAt } from '../../src/core/leaderboards.js';
+import { customRoundAt, createLeaderboards, normalizeBoardConfig, roundAt, rhythmLabel } from '../../src/core/leaderboards.js';
 import { ForbiddenError, ValidationError } from '../../src/core/errors.js';
 
 const CAROL = '300000000000000051';
@@ -121,6 +121,68 @@ test('roundAt: a moment is always inside its round, the mornings of the time cha
 			}
 		}
 	}
+});
+
+test('roundAt: other hours and days', () => {
+	const reset = { hour: 18, minute: 30, weekday: 5, monthday: 15 };
+	assert.deepEqual(roundAt('week', START, reset), { from: at('2026-12-04T17:30:00Z'), to: at('2026-12-11T17:30:00Z'), toDay: '2026-12-10', period: 'w20261204' });
+	assert.equal(roundAt('day', at('2026-12-07T17:29:00Z'), reset).from, at('2026-12-06T17:30:00Z'));
+	assert.equal(roundAt('day', at('2026-12-07T17:30:00Z'), reset).from, at('2026-12-07T17:30:00Z'));
+	const month = roundAt('month', at('2027-01-15T17:00:00Z'), reset);
+	assert.deepEqual([month.from, month.to], [at('2026-12-15T17:30:00Z'), at('2027-01-15T17:30:00Z')]);
+	assert.equal(roundAt('week', START, { ...reset, hour: 0, minute: 0, weekday: 1 }).toDay, '2026-12-13', 'midnight: the last whole day is Sunday');
+	// Resets inside the hour skipped in March and repeated in October
+	for (const [day, hour] of [['2026-10-24T12:00:00Z', 2], ['2027-03-27T12:00:00Z', 2], ['2027-03-27T12:00:00Z', 0]]) {
+		for (let x = at(day); x < at(day) + 2 * DAY; x += 10 * MINUTE) {
+			const { from, to } = roundAt('day', x, { hour, minute: 30, weekday: 1, monthday: 1 });
+			assert.ok(from <= x && x < to, new Date(x).toISOString());
+		}
+	}
+});
+
+test('customRoundAt: free lengths, the hour kept when the time changes', () => {
+	const hours = customRoundAt({ every: { n: 12, unit: 'hours' }, startsAt: START }, START + 30 * HOUR);
+	assert.deepEqual([hours.from, hours.to], [START + 24 * HOUR, START + 36 * HOUR]);
+	const days = customRoundAt({ every: { n: 3, unit: 'days' }, startsAt: at('2026-10-23T16:00:00Z') }, at('2026-10-27T12:00:00Z'));
+	assert.deepEqual([days.from, days.to], [at('2026-10-26T17:00:00Z'), at('2026-10-29T17:00:00Z')], '18:00 in Paris before and after');
+	assert.equal(rhythmLabel(normalizeBoardConfig({ metrics: MESSAGES, cycle: 'custom', every: { n: 12, unit: 'hours' } })), 'Toutes les 12 heures');
+	assert.equal(rhythmLabel(normalizeBoardConfig({ metrics: MESSAGES, reset: { weekday: 5, hour: 18, minute: 5 } })), 'Chaque vendredi à 18 h 05');
+});
+
+test('free length: rounds follow each other, wait before the results, stop at the date chosen', async () => {
+	const t = await setup();
+	const { id, rhythm } = await t.create({ cycle: 'custom', every: { n: 12, unit: 'hours' }, settleMinutes: 5, untilAt: START + 20 * HOUR });
+	assert.equal(rhythm, 'Toutes les 12 heures');
+	await t.wrote(ALICE, 4);
+	t.advance(12 * HOUR + 4 * MINUTE);
+	await t.boards.tick();
+	assert.equal(t.said(/résultats/).length, 0);
+	t.advance(MINUTE);
+	await t.boards.tick();
+	assert.match(t.said(/résultats/)[0].payload.embed.description, /repartent de zéro/);
+	assert.deepEqual(t.shown(), []);
+	await t.wrote(BOB, 3);
+	t.goTo(new Date(START + 24 * HOUR + 5 * MINUTE).toISOString());
+	await t.boards.tick();
+	await t.boards.tick();
+	const [, last, ...more] = t.said(/résultats/);
+	assert.equal(more.length, 0);
+	assert.doesNotMatch(last.payload.embed.description, /repartent de zéro/);
+	assert.deepEqual((await t.rounds(id)).map(r => [r.starts_at, r.status]), [[START, 'ended'], [START + 12 * HOUR, 'ended']]);
+	assert.deepEqual(t.shown(), [[BOB, 3]], 'the message stays on the last ranking');
+	await assert.rejects(t.create({ untilAt: START }), /dans le futur/);
+});
+
+test('week of another day: the statistics of the game count from the launch', async () => {
+	const t = await setup();
+	await t.seed();
+	const { round } = await t.create({ metrics: [{ key: 'stat:fish' }], reset: { weekday: 5, hour: 18 } });
+	assert.equal(round.endsAt, at('2026-12-11T17:00:00Z'));
+	assert.deepEqual(t.shown(), []);
+	await t.seed({ bl_lb_values: [['fish', 'player', 'AAA', 'all', 1007]] }, ['bl_lb_values']);
+	t.advance(10 * MINUTE);
+	await t.boards.tick();
+	assert.deepEqual(t.shown(), [[ALICE, 7]]);
 });
 
 test('needsBaseline: only what cannot be read over the period', () => {
@@ -409,7 +471,7 @@ test('message that cannot be posted: said on the board, tried again later', asyn
 	assert.ok(after.messageId);
 });
 
-test('endNow: a contest stops at once, a recurring ranking does not', async () => {
+test('endNow: a contest stops at once, a recurring ranking starts again', async () => {
 	const t = await setup();
 	const { id } = await t.create({ cycle: 'once', endsAt: START + 5 * DAY });
 	await t.wrote(BOB, 3);
@@ -423,7 +485,21 @@ test('endNow: a contest stops at once, a recurring ranking does not', async () =
 	assert.equal((await t.rounds(id)).length, 1);
 	await assert.rejects(t.boards.endNow(t.owner, id), /Aucune manche/);
 	const weekly = await t.create();
-	await assert.rejects(t.boards.endNow(t.owner, weekly.id), /concours daté/);
+	await t.wrote(ALICE, 30);
+	t.advance(MINUTE);
+	const again = await t.boards.endNow(t.owner, weekly.id);
+	assert.equal(t.said(/résultats/).length, 2, 'the results of the week, announced early');
+	assert.equal(again.round.endsAt, at('2026-12-14T05:00:00Z'), 'the new round ends as usual');
+	assert.deepEqual(t.shown(), [], 'what was done before the reset no longer counts');
+	await t.wrote(BOB, 2);
+	t.advance(10 * MINUTE);
+	await t.boards.tick();
+	assert.deepEqual(t.shown(), [[BOB, 2]]);
+	await t.create({}, { id: weekly.id, name: 'Autre nom' });
+	assert.deepEqual(t.shown(), [[BOB, 2]], 'saving the settings keeps the reset');
+	t.goTo('2026-12-14T05:11:00Z');
+	await t.boards.tick();
+	assert.equal((await t.boards.list(t.owner, MAIN)).find(b => b.id === weekly.id).round.startsAt, at('2026-12-14T05:00:00Z'));
 });
 
 test('settings: a change of what is counted starts the round again, the rest does not', async () => {

@@ -10,7 +10,7 @@ const who = e => (e.userId ? `<@${e.userId}>` : `**${e.name}**`);
 const place = n => MEDALS[n - 1] ?? `**${n}.**`;
 const move = m => (m === null ? ' 🆕' : m > 0 ? ` 🔼${m}` : m < 0 ? ` 🔽${-m}` : '');
 const NOUN = { players: ['joueur classé', 'joueurs classés'], gangs: ['groupe classé', 'groupes classés'], jobs: ['entreprise classée', 'entreprises classées'] };
-const CYCLE = { day: 'Classement du jour', week: 'Classement de la semaine', month: 'Classement du mois', all: 'Depuis toujours', once: 'Concours' };
+const CYCLE = { day: 'Classement du jour', week: 'Classement de la semaine', month: 'Classement du mois', all: 'Depuis toujours', custom: 'Concours', once: 'Concours' };
 
 // The message of a ranking (customId lb:me:<id>, lb:all:<id>:<page>)
 export async function leaderboardPayload(view) {

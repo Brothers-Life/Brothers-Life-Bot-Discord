@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Copy, Eye, Flag, Plus, RefreshCw, Save, Trash2, Trophy, X } from 'lucide-react'
+import { Copy, Eye, Flag, Plus, RefreshCw, RotateCcw, Save, Trash2, Trophy, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import type { Channel, Role } from '@/lib/types'
@@ -30,20 +30,22 @@ export const Route = createFileRoute('/_authenticated/leaderboards')({
 })
 
 type Who = 'players' | 'gangs' | 'jobs'
-type Cycle = 'day' | 'week' | 'month' | 'all' | 'once'
+type Cycle = 'day' | 'week' | 'month' | 'all' | 'custom' | 'once'
+type Unit = 'hours' | 'days' | 'weeks'
 type Metric = { key: string; label: string; unit: string; group: string; how: string; best: boolean; money: boolean; who: Who[]; empty?: Who[] }
 type Chosen = { key: string; weight: number }
 type Config = {
   who: Who; metrics: Chosen[]; cycle: Cycle; startsAt: number | null; endsAt: number | null; winners: number; scope: 'guild' | 'network'
   sectors?: string[]; companies?: string[]
+  reset: { hour: number; minute: number; weekday: number; monthday: number }; every: { n: number; unit: Unit }; untilAt: number | null; settleMinutes: number
   description: string; prize: string; color: string; image: boolean; topN: number; minScore: number; membersOnly: boolean; excludedRoleIds: string[]
   refreshMinutes: number; announceChannelId: string | null; announceResults: boolean; pingWinners: boolean
-  overtake: { enabled: boolean; ping: boolean }; lastCallHours: number
+  overtake: { enabled: boolean; ping: boolean; waitMinutes: number }; lastCallHours: number
   rewards: { place: number; roleId: string }[]; tiers: { score: number; roleId: string }[]; tiersTemporary: boolean
 }
 type Board = {
   id: number; guildId: string; name: string; enabled: boolean; channelId: string | null; error: string | null; updatedAt: number
-  unit: string; config: Config; round: { startsAt: number; endsAt: number | null } | null
+  rhythm?: string; unit: string; config: Config; round: { startsAt: number; endsAt: number | null } | null
 }
 type Draft = { id?: number; name: string; enabled: boolean; channelId: string | null; config: Config }
 type GuildData = { id: string; name: string; isMain: boolean; channels: Channel[]; roles: Role[] }
@@ -58,6 +60,8 @@ type Standings = {
 
 const WHO: Record<Who, string> = { players: 'Les joueurs', gangs: 'Les groupes', jobs: 'Les entreprises' }
 const MAX_METRICS = 10
+const WEEKDAYS: [number, string][] = [[1, 'Lundi'], [2, 'Mardi'], [3, 'Mercredi'], [4, 'Jeudi'], [5, 'Vendredi'], [6, 'Samedi'], [0, 'Dimanche']]
+const LONGEST: Record<Unit, number> = { hours: 720, days: 365, weeks: 52 }
 const isGame = (key: string) => /^(game\.|company\.|score:|stat:)/.test(key)
 
 // datetime-local value <-> timestamp
@@ -69,7 +73,7 @@ const score = (value: number, unit: string) => `${value.toLocaleString('fr-FR', 
 const DEFAULT_CONFIG: Config = {
   who: 'players', metrics: [], cycle: 'week', startsAt: null, endsAt: null, winners: 3, scope: 'guild', sectors: [], companies: [], description: '', prize: '', color: '#ff9628', image: true,
   topN: 10, minScore: 0, membersOnly: true, excludedRoleIds: [], refreshMinutes: 10, announceChannelId: null, announceResults: true, pingWinners: true,
-  overtake: { enabled: false, ping: false }, lastCallHours: 0, rewards: [], tiers: [], tiersTemporary: true,
+  reset: { hour: 6, minute: 0, weekday: 1, monthday: 1 }, every: { n: 3, unit: 'days' }, untilAt: null, settleMinutes: 10, overtake: { enabled: false, ping: false, waitMinutes: 20 }, lastCallHours: 0, rewards: [], tiers: [], tiersTemporary: true,
 }
 const newDraft = (): Draft => ({ name: '', enabled: true, channelId: null, config: structuredClone(DEFAULT_CONFIG) })
 
@@ -126,7 +130,7 @@ function LeaderboardsPage() {
   const guild = data?.guilds.find((g) => g.id === selected) ?? data?.guilds.find((g) => g.isMain) ?? data?.guilds[0]
   return (
     <Page title='Classements et concours' description='Des classements qui se mettent à jour tout seuls sur Discord, avec gagnants, rôles et lots.'>
-      <SeeAlso links={[{ to: '/channel-features', label: 'Salons automatiques et mini-jeux', hint: 'leurs points comptent ici' }]}>Jours, semaines et mois repartent de zéro à 6 h du matin (heure de Paris), comme en jeu.</SeeAlso>
+      <SeeAlso links={[{ to: '/channel-features', label: 'Salons automatiques et mini-jeux', hint: 'leurs points comptent ici' }]}>Par défaut, tout repart de zéro à 6 h du matin (heure de Paris), comme en jeu : jour, heure et durée se changent dans chaque classement.</SeeAlso>
       {isLoading && <Skeleton className='h-96 w-full' />}
       {data && !guild && <EmptyState title='Aucun serveur' icon={Trophy}>Le bot n’est présent sur aucun serveur actif du réseau.</EmptyState>}
       {data && guild && (
@@ -167,12 +171,16 @@ function Boards({ guild, meta, dirty, onDirty }: { guild: GuildData; meta: Meta;
     if (b.error) return <Pill tone='danger'>Erreur</Pill>
     if (!b.enabled) return <Pill>Hors ligne</Pill>
     if (b.config.cycle === 'once' && !b.round) return (b.config.endsAt ?? 0) <= now || (b.config.startsAt ?? 0) <= now ? <Pill>Terminé</Pill> : <Pill tone='info'>À venir</Pill>
+    if (!b.round && b.config.cycle === 'custom' && (b.config.startsAt ?? 0) > now) return <Pill tone='info'>À venir</Pill>
+    if (!b.round && b.config.untilAt) return <Pill>Terminé</Pill>
     return <Pill tone='success'>En ligne</Pill>
   }
   const duplicate = (b: Board) => {
     const config = structuredClone(b.config)
     // A contest already over gets new dates
     if (config.cycle === 'once' && (config.endsAt ?? 0) <= now) Object.assign(config, { startsAt: null, endsAt: null })
+    if (config.cycle === 'custom') config.startsAt = null
+    if (config.untilAt && config.untilAt <= now) config.untilAt = null
     create({ name: `${b.name} (copie)`.slice(0, 80), enabled: b.enabled, channelId: b.channelId, config })
   }
   return (
@@ -190,7 +198,7 @@ function Boards({ guild, meta, dirty, onDirty }: { guild: GuildData; meta: Meta;
               <li key={b.id}>
                 <button type='button' onClick={() => select(b.id)} aria-current={open === b.id ? 'page' : undefined} className='grid w-full grid-cols-[minmax(0,1fr)] gap-1 px-4 py-2.5 text-start transition-colors hover:bg-accent/40 aria-[current=page]:bg-primary/10'>
                   <span className='flex items-center gap-2 font-medium'><span className='truncate'>{b.name}</span>{status(b)}</span>
-                  <span className='truncate text-xs text-muted-foreground'>{meta.cycles[b.config.cycle]}{b.channelId ? ` · #${channelName(b.channelId)}` : ''}{b.round?.endsAt ? ` · fin ${dateTime(b.round.endsAt)}` : ''}</span>
+                  <span className='truncate text-xs text-muted-foreground'>{b.rhythm ?? meta.cycles[b.config.cycle]}{b.channelId ? ` · #${channelName(b.channelId)}` : ''}{b.round?.endsAt ? ` · fin ${dateTime(b.round.endsAt)}` : ''}</span>
                 </button>
               </li>
             ))}
@@ -211,7 +219,7 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
   onDirty: (dirty: boolean) => void; onOpen: (id: number | null) => void; onDuplicate: (board: Board) => void
 }) {
   const qc = useQueryClient()
-  const [base] = useState<Draft>(() => (board ? { id: board.id, name: board.name, enabled: board.enabled, channelId: board.channelId, config: board.config } : initial))
+  const [base] = useState<Draft>(() => (board ? { id: board.id, name: board.name, enabled: board.enabled, channelId: board.channelId, config: { ...structuredClone(DEFAULT_CONFIG), ...board.config } } : initial))
   const [d, setD] = useState(base)
   const { confirm, dialog } = useConfirm()
   const c = d.config
@@ -238,7 +246,12 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
         : c.cycle === 'once' && !c.endsAt ? 'la date de fin'
           : (players && ((ends && c.rewards.some((r) => !r.roleId)) || c.tiers.some((t) => !t.roleId || !(t.score > 0)))) ? 'un rôle ou un score dans les récompenses'
             : null
-  const submit = () => { if (missing) toast.error(`Il manque ${missing}.`); else save.mutate() }
+  // What starts the counters again on the server
+  const counted = (x: Config) => JSON.stringify([x.who, x.metrics.map((m) => m.key).sort(), x.cycle, x.scope, x.startsAt, x.reset, x.every])
+  const submit = async () => {
+    if (missing) toast.error(`Il manque ${missing}.`)
+    else if (!board?.round || counted(c) === counted(base.config) || await confirm({ title: 'Relancer la manche en cours ?', desc: 'Changer ce qui est compté ou le rythme efface la manche en cours sans résultat, puis en ouvre une nouvelle. Les manches passées restent.', confirmText: 'Enregistrer et relancer' })) save.mutate()
+  }
 
   const number = (id: string, label: string, value: number, min: number, max: number, onChange: (n: number) => void, hint?: string) => (
     <div className='grid content-start gap-1.5'>
@@ -287,7 +300,7 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
           <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-3'>
             <div className='grid content-start gap-1.5'><Label>Couleur</Label><ColorPicker value={c.color} disabled={!manage} onChange={(color) => set({ color })} /></div>
             {number('lb-top', 'Places affichées', c.topN, 3, 20, (topN) => set({ topN }))}
-            {number('lb-refresh', 'Mise à jour (minutes)', c.refreshMinutes, 5, 120, (refreshMinutes) => set({ refreshMinutes }))}
+            {number('lb-refresh', 'Mise à jour (minutes)', c.refreshMinutes, 2, 1440, (refreshMinutes) => set({ refreshMinutes }))}
           </div>
           {toggle('Avec une image du podium', c.image, (image) => set({ image }))}
         </div>
@@ -309,15 +322,8 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
 
       <Section title='Rythme et participants'>
         <div className='grid grid-cols-[minmax(0,1fr)] gap-5 p-4'>
-          <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
-            <div className='grid content-start gap-1.5'>
-              <Label>Rythme</Label>
-              <Select value={c.cycle} disabled={!manage} onValueChange={(v) => set({ cycle: v as Cycle })}>
-                <SelectTrigger aria-label='Rythme' className='w-full'><SelectValue /></SelectTrigger>
-                <SelectContent>{(Object.keys(meta.cycles) as Cycle[]).map((k) => <SelectItem key={k} value={k}>{meta.cycles[k]}</SelectItem>)}</SelectContent>
-              </Select>
-              <p className='text-xs text-muted-foreground'>Remise à zéro à 6 h du matin, les semaines commencent le lundi.</p>
-            </div>
+          <RhythmFields id='lb' value={c} cycles={meta.cycles} manage={manage} onChange={set} />
+          <div className='grid grid-cols-[minmax(0,1fr)] gap-4 empty:hidden sm:grid-cols-2'>
             {players && (
               <div className='grid content-start gap-1.5'>
                 <Label>Activité Discord comptée</Label>
@@ -328,12 +334,6 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
               </div>
             )}
           </div>
-          {c.cycle === 'once' && (
-            <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
-              <div className='grid content-start gap-1.5'><Label htmlFor='lb-start'>Début</Label><Input id='lb-start' type='datetime-local' disabled={!manage} value={c.startsAt ? toInput(c.startsAt) : ''} onChange={(e) => set({ startsAt: fromInput(e.target.value) })} /><p className='text-xs text-muted-foreground'>Vide : dès l’enregistrement.</p></div>
-              <div className='grid content-start gap-1.5'><Label htmlFor='lb-end'>Fin</Label><Input id='lb-end' type='datetime-local' disabled={!manage} value={c.endsAt ? toInput(c.endsAt) : ''} onChange={(e) => set({ endsAt: fromInput(e.target.value) })} /></div>
-            </div>
-          )}
           <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
             {ends && number('lb-winners', 'Gagnants', c.winners, 1, 10, (winners) => set({ winners }))}
             {number('lb-min', 'Score minimum pour apparaître', c.minScore, 0, 1_000_000_000, (minScore) => set({ minScore }), '0 = aucun.')}
@@ -353,8 +353,10 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
           {ends && toggle('Annoncer les résultats', c.announceResults, (announceResults) => set({ announceResults }))}
           {ends && toggle('Mentionner les gagnants', c.pingWinners, (pingWinners) => set({ pingWinners }), !c.announceResults)}
           {toggle('Annoncer quand le n° 1 se fait dépasser', c.overtake.enabled, (enabled) => set({ overtake: { ...c.overtake, enabled } }))}
+          {c.overtake.enabled && <div className='sm:max-w-sm'>{number('lb-wait', 'Attente entre deux annonces de dépassement (minutes)', c.overtake.waitMinutes, 1, 1440, (waitMinutes) => set({ overtake: { ...c.overtake, waitMinutes } }))}</div>}
           {toggle('Mentionner celui qui vient d’être dépassé', c.overtake.ping, (ping) => set({ overtake: { ...c.overtake, ping } }), !c.overtake.enabled)}
-          {ends && <div className='sm:max-w-sm'>{number('lb-last', 'Dernier appel (heures avant la fin)', c.lastCallHours, 0, 72, (lastCallHours) => set({ lastCallHours }), '0 = pas de rappel.')}</div>}
+          {ends && <div className='sm:max-w-sm'>{number('lb-last', 'Dernier appel (heures avant la fin)', c.lastCallHours, 0, 168, (lastCallHours) => set({ lastCallHours }), '0 = pas de rappel.')}</div>}
+          {ends && <div className='sm:max-w-sm'>{number('lb-settle', 'Résultats après la fin (minutes)', c.settleMinutes, 0, 120, (settleMinutes) => set({ settleMinutes }), 'Les derniers chiffres du jeu arrivent avec quelques minutes de retard : 10 conseillé.')}</div>}
         </div>
       </Section>
 
@@ -382,7 +384,7 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
                   {manage && <Button size='icon' variant='danger-ghost' aria-label='Retirer le palier' onClick={() => set({ tiers: c.tiers.filter((_, k) => k !== i) })}><X /></Button>}
                 </div>
               ))}
-              {c.tiers.length > 0 && c.cycle !== 'once' && c.cycle !== 'all' && toggle('Reprendre les rôles de palier à la fin de chaque période', c.tiersTemporary, (tiersTemporary) => set({ tiersTemporary }))}
+              {c.tiers.length > 0 && c.cycle !== 'once' && toggle('Reprendre les rôles de palier à chaque remise à zéro', c.tiersTemporary, (tiersTemporary) => set({ tiersTemporary }))}
             </div>
           </div>
         </Section>
@@ -401,10 +403,11 @@ function Editor({ board, initial, guild, meta, manage, now, onDirty, onOpen, onD
       {board && manage && (
         <div className='flex flex-wrap justify-end gap-2'>
           <Button size='sm' variant='outline' disabled={dirty || !board.enabled} loading={update.isPending} onClick={() => update.mutate()}><RefreshCw /> Actualiser</Button>
-          {board.config.cycle === 'once' && board.round && (
-            <Button size='sm' variant='outline' disabled={dirty || (board.round.endsAt ?? 0) <= now} loading={end.isPending} onClick={async () => {
-              if (await confirm({ title: `Terminer « ${board.name} » maintenant ?`, desc: 'Les résultats sont figés, annoncés et les rôles donnés. Impossible de revenir en arrière.', confirmText: 'Terminer le concours', destructive: true })) end.mutate()
-            }}><Flag /> Terminer</Button>
+          {board.round && (
+            <Button size='sm' variant='outline' disabled={dirty || !board.enabled || (board.round.endsAt ?? now + 1) <= now} loading={end.isPending} onClick={async () => {
+              const contest = board.config.cycle === 'once'
+              if (await confirm({ title: `${contest ? 'Terminer' : 'Remettre à zéro'} « ${board.name} » maintenant ?`, desc: `Les résultats sont figés, annoncés et les rôles donnés.${contest ? '' : ' Une nouvelle manche repart tout de suite, jusqu’à la fin prévue.'} Impossible de revenir en arrière.`, confirmText: contest ? 'Terminer le concours' : 'Remettre à zéro', destructive: true })) end.mutate()
+            }}>{board.config.cycle === 'once' ? <><Flag /> Terminer</> : <><RotateCcw /> Remettre à zéro</>}</Button>
           )}
           <Button size='sm' variant='outline' disabled={dirty} onClick={() => onDuplicate(board)}><Copy /> Dupliquer</Button>
           <Button size='sm' variant='danger-ghost' aria-label='Supprimer le classement' loading={remove.isPending} onClick={async () => {
@@ -456,6 +459,98 @@ function CompaniesPicker({ meta, sectors, companies, manage, onChange }: { meta:
   )
 }
 
+// When the counters start again and until when. Shared by the editor and the launch of several contests
+function RhythmFields({ id, value: c, cycles, manage, onChange }: { id: string; value: Config; cycles: Record<Cycle, string>; manage: boolean; onChange: (patch: Partial<Config>) => void }) {
+  const { reset, every } = c
+  const clocked = c.cycle === 'day' || c.cycle === 'week' || c.cycle === 'month'
+  const recurring = clocked || c.cycle === 'custom'
+  const like = reset.hour === 6 && reset.minute === 0 && ((c.cycle === 'week' && reset.weekday === 1) || (c.cycle === 'month' && reset.monthday === 1))
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const date = (key: 'startsAt' | 'endsAt' | 'untilAt', label: string, hint?: string) => (
+    <div className='grid min-w-0 content-start gap-1.5'>
+      <Label htmlFor={`${id}-${key}`}>{label}</Label>
+      <Input id={`${id}-${key}`} type='datetime-local' disabled={!manage} value={c[key] ? toInput(c[key]) : ''} onChange={(e) => onChange({ [key]: fromInput(e.target.value) })} />
+      {hint && <p className='text-xs text-muted-foreground'>{hint}</p>}
+    </div>
+  )
+  return (
+    <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
+      <div className={`grid content-start gap-1.5 ${FILL}`}>
+        <Label>Remise à zéro</Label>
+        <Select value={c.cycle} disabled={!manage} onValueChange={(v) => onChange({ cycle: v as Cycle, settleMinutes: v === 'week' || v === 'month' ? 10 : 0 })}>
+          <SelectTrigger aria-label='Remise à zéro' className='w-full'><SelectValue /></SelectTrigger>
+          <SelectContent>{(Object.keys(cycles) as Cycle[]).map((k) => <SelectItem key={k} value={k}>{cycles[k]}</SelectItem>)}</SelectContent>
+        </Select>
+      </div>
+      {c.cycle === 'week' && (
+        <div className={`grid content-start gap-1.5 ${FILL}`}>
+          <Label>Jour</Label>
+          <Select value={String(reset.weekday)} disabled={!manage} onValueChange={(v) => onChange({ reset: { ...reset, weekday: Number(v) } })}>
+            <SelectTrigger aria-label='Jour de la remise à zéro' className='w-full'><SelectValue /></SelectTrigger>
+            <SelectContent>{WEEKDAYS.map(([n, label]) => <SelectItem key={n} value={String(n)}>{label}</SelectItem>)}</SelectContent>
+          </Select>
+        </div>
+      )}
+      {c.cycle === 'month' && (
+        <div className={`grid content-start gap-1.5 ${FILL}`}>
+          <Label>Jour du mois</Label>
+          <Select value={String(reset.monthday)} disabled={!manage} onValueChange={(v) => onChange({ reset: { ...reset, monthday: Number(v) } })}>
+            <SelectTrigger aria-label='Jour du mois de la remise à zéro' className='w-full'><SelectValue /></SelectTrigger>
+            <SelectContent>{Array.from({ length: 28 }, (_, i) => <SelectItem key={i} value={String(i + 1)}>{i ? `Le ${i + 1}` : 'Le 1er'}</SelectItem>)}</SelectContent>
+          </Select>
+        </div>
+      )}
+      {clocked && (
+        <div className='grid min-w-0 content-start gap-1.5'>
+          <Label htmlFor={`${id}-time`}>Heure (Paris)</Label>
+          <Input id={`${id}-time`} type='time' disabled={!manage} value={`${pad(reset.hour)}:${pad(reset.minute)}`} onChange={(e) => { const [hour, minute] = e.target.value.split(':').map(Number); if (e.target.value) onChange({ reset: { ...reset, hour, minute } }) }} />
+        </div>
+      )}
+      {c.cycle === 'custom' && (
+        <>
+          <div className={`grid content-start gap-1.5 ${FILL}`}>
+            <Label htmlFor={`${id}-every`}>Durée d’une manche</Label>
+            <div className='flex gap-2'>
+              <Input id={`${id}-every`} type='number' min={1} max={LONGEST[every.unit]} className='w-24' disabled={!manage} value={every.n || ''} onChange={(e) => onChange({ every: { ...every, n: Number(e.target.value) || 0 } })} onBlur={() => onChange({ every: { ...every, n: Math.max(1, Math.min(LONGEST[every.unit], Math.round(every.n))) } })} />
+              <div className={`flex-1 ${FILL}`}>
+                <Select value={every.unit} disabled={!manage} onValueChange={(v) => { const unit = v as Unit; onChange({ every: { unit, n: Math.min(every.n, LONGEST[unit]) } }) }}>
+                  <SelectTrigger aria-label='Unité de la durée' className='w-full'><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value='hours'>heures</SelectItem><SelectItem value='days'>jours</SelectItem><SelectItem value='weeks'>semaines</SelectItem></SelectContent>
+                </Select>
+              </div>
+            </div>
+          </div>
+          {date('startsAt', 'Première manche', 'Vide : dès le lancement. Les suivantes s’enchaînent.')}
+        </>
+      )}
+      {c.cycle === 'once' && (
+        <>
+          {date('startsAt', 'Début', 'Vide : dès le lancement.')}
+          <div className='grid content-start gap-1.5'>
+            {date('endsAt', 'Fin')}
+            {manage && (
+              <div className='flex flex-wrap gap-1.5'>
+                {([['24 h', 1], ['3 jours', 3], ['7 jours', 7], ['14 jours', 14], ['30 jours', 30]] as const).map(([label, days]) => <Button key={label} type='button' size='sm' variant='outline' onClick={() => onChange({ endsAt: Math.floor(((c.startsAt ?? Date.now()) + days * 86_400_000) / 60_000) * 60_000 })}>{label}</Button>)}
+              </div>
+            )}
+          </div>
+        </>
+      )}
+      {recurring && date('untilAt', 'S’arrête le (facultatif)', 'Vide : sans fin. La manche en cours à cette date va jusqu’au bout.')}
+      {clocked && (
+        <p className='text-xs text-muted-foreground sm:col-span-2'>
+          {like
+            ? `Même horaire que le jeu : la période en cours compte déjà, sauf ce qui n’existe qu’en total (argent, véhicules${c.cycle === 'month' ? ', heures de service' : ''}).`
+            : 'Horaire différent des semaines et des mois du jeu : pour les données du jeu, la première manche compte à partir du lancement.'}
+        </p>
+      )}
+    </div>
+  )
+}
+
+// A contest has an end: no "since always"
+const PACK_CYCLES = (cycles: Record<Cycle, string>) => Object.fromEntries(Object.entries(cycles).filter(([key]) => key !== 'all')) as Record<Cycle, string>
+
 // Several contests between companies started at once, one message each
 function CompanyPack({ guild, meta, taken, onClose }: { guild: GuildData; meta: Meta; taken: string[]; onClose: () => void }) {
   const qc = useQueryClient()
@@ -464,7 +559,11 @@ function CompanyPack({ guild, meta, taken, onClose }: { guild: GuildData; meta: 
   const list = companyModels(meta).map((m) => ({ ...m, exists: taken.includes(m.name), refused: m.metrics.some((x) => known.get(x.key)?.money) && !can('fivemdata.economy') }))
   const [chosen, setChosen] = useState<string[]>(() => list.filter((m) => !m.exists && !m.refused).slice(0, 6).map((m) => m.name))
   const [channelId, setChannelId] = useState<string | null>(null)
-  const [cycle, setCycle] = useState<'week' | 'month'>('week')
+  const [c, setC] = useState<Config>(() => structuredClone(DEFAULT_CONFIG))
+  const set = (patch: Partial<Config>) => setC((prev) => ({ ...prev, ...patch }))
+  const number = (id: string, label: string, value: number, min: number, max: number, onChange: (n: number) => void) => (
+    <div className='grid content-start gap-1.5'><Label htmlFor={id}>{label}</Label><Input id={id} type='number' min={min} max={max} value={value} disabled={launch.isPending} onChange={(e) => onChange(Number(e.target.value) || 0)} onBlur={() => onChange(Math.max(min, Math.min(max, value)))} /></div>
+  )
   const [prize, setPrize] = useState('')
   const room = 25 - taken.length
   const launch = useMutation({
@@ -472,7 +571,7 @@ function CompanyPack({ guild, meta, taken, onClose }: { guild: GuildData; meta: 
       let done = 0
       for (const model of list.filter((m) => chosen.includes(m.name))) {
         try {
-          const b = await api<Board>(`/leaderboards/${guild.id}`, { method: 'PUT', body: { name: model.name, enabled: true, channelId, config: { ...configOf({ ...model, cycle }), prize } } })
+          const b = await api<Board>(`/leaderboards/${guild.id}`, { method: 'PUT', body: { name: model.name, enabled: true, channelId, config: { ...c, who: 'jobs', sectors: model.sectors ?? [], metrics: model.metrics, description: model.description, prize } } })
           // Created, but Discord refused the message: the next ones would fail the same way
           if (b.error) throw new Error(b.error)
           done++
@@ -504,20 +603,19 @@ function CompanyPack({ guild, meta, taken, onClose }: { guild: GuildData; meta: 
         </div>
         <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
           <div className={`grid content-start gap-1.5 ${FILL}`}><Label>Salon</Label><ChannelSelect channels={guild.channels} value={channelId} onChange={setChannelId} label='Salon des concours' noneLabel='Choisir un salon' /></div>
-          <div className={`grid content-start gap-1.5 ${FILL}`}>
-            <Label>Remise à zéro</Label>
-            <Select value={cycle} onValueChange={(v) => setCycle(v as 'week' | 'month')}>
-              <SelectTrigger aria-label='Remise à zéro' className='w-full'><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value='week'>{meta.cycles.week}</SelectItem><SelectItem value='month'>{meta.cycles.month}</SelectItem></SelectContent>
-            </Select>
-          </div>
+        </div>
+        <RhythmFields id='pack' value={c} cycles={PACK_CYCLES(meta.cycles)} manage={!launch.isPending} onChange={set} />
+        <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
+          {number('pack-winners', 'Gagnants annoncés', c.winners, 1, 10, (winners) => set({ winners }))}
+          {number('pack-refresh', 'Mise à jour (minutes)', c.refreshMinutes, 2, 1440, (refreshMinutes) => set({ refreshMinutes }))}
+          {number('pack-last', 'Dernier appel (heures avant la fin)', c.lastCallHours, 0, 168, (lastCallHours) => set({ lastCallHours }))}
+          {number('pack-settle', 'Résultats après (minutes)', c.settleMinutes, 0, 120, (settleMinutes) => set({ settleMinutes }))}
         </div>
         <div className='grid gap-1.5'><Label htmlFor='pack-prize'>Lot pour chaque concours (facultatif)</Label><Input id='pack-prize' maxLength={300} value={prize} placeholder='500 000 $ dans le coffre, une pub offerte…' onChange={(e) => setPrize(e.target.value)} /></div>
-        {cycle === 'month' && <p className='text-xs text-muted-foreground'>Pour le mois en cours, les heures de service comptent à partir de maintenant.</p>}
         {chosen.length > room && <p className='text-sm text-destructive'>25 classements au maximum par serveur : il en reste {Math.max(0, room)}.</p>}
         <DialogFooter>
           <Button variant='outline' disabled={launch.isPending} onClick={onClose}>Annuler</Button>
-          <Button loading={launch.isPending} disabled={!chosen.length || !channelId || chosen.length > room} onClick={() => launch.mutate()}><Trophy /> Lancer {chosen.length || ''} concours</Button>
+          <Button className='h-auto min-h-9' loading={launch.isPending} disabled={!chosen.length || !channelId || chosen.length > room || (c.cycle === 'once' && !c.endsAt)} onClick={() => launch.mutate()}><Trophy /> Lancer {chosen.length || ''} concours</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -603,7 +701,7 @@ function Ranking({ entries, unit }: { entries: (Omit<Entry, 'avatar'> & { avatar
   )
 }
 
-const PERIOD: Record<Cycle, string> = { day: 'aujourd’hui', week: 'la semaine en cours', month: 'le mois en cours', all: 'les totaux depuis toujours', once: 'le concours' }
+const PERIOD: Record<Cycle, string> = { day: 'aujourd’hui', week: 'la semaine en cours', month: 'le mois en cours', custom: 'la manche en cours', all: 'les totaux depuis toujours', once: 'le concours' }
 
 function PreviewSection({ guildId, config }: { guildId: string; config: Config }) {
   const preview = useMutation({ mutationFn: (body: Config) => api<Preview>(`/leaderboards/${guildId}/preview`, { method: 'POST', body }) })

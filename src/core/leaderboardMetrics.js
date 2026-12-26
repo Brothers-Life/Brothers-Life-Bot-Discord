@@ -45,12 +45,23 @@ const at = param => `to_timestamp(${param}::double precision / 1000)`;
 const GAME = /^(?:game\.|company\.|score:|stat:)/;
 export const isGameMetric = key => GAME.test(key);
 
+// When the game starts its own weeks and months
+export const GAME_RESET = Object.freeze({ hour: 6, minute: 0, weekday: 1, monthday: 1 });
+
 // Does this metric need the totals noted when the round started?
-export function needsBaseline(metric, cycle) {
+// rule: a cycle, or { cycle, reset, partial }. partial: the round started in the middle of its period
+export function needsBaseline(metric, rule) {
+	const { cycle, reset = GAME_RESET, partial = false } = typeof rule === 'string' ? { cycle: rule } : rule;
+	if (metric.how === 'window') return false;
+	if (partial) return true;
 	if (cycle === 'all') return false;
-	if (metric.how === 'state') return true;
-	if (metric.how === 'weeks') return cycle !== 'week';
-	return (cycle === 'day' || cycle === 'once') && (metric.how === 'period' || metric.how === 'days');
+	if (metric.how === 'state' || cycle === 'once' || cycle === 'custom') return true;
+	const clock = reset.hour * 60 + reset.minute;
+	const sixth = GAME_RESET.hour * 60;
+	// Whole days: exact at midnight, and close enough at 6 over a week or a month
+	if (metric.how === 'days') return clock !== 0 && (cycle === 'day' || clock !== sixth);
+	if (metric.how === 'weeks') return !(cycle === 'week' && reset.weekday === GAME_RESET.weekday && clock <= sixth);
+	return !(clock === sixth && ((cycle === 'week' && reset.weekday === GAME_RESET.weekday) || (cycle === 'month' && reset.monthday === GAME_RESET.monthday)));
 }
 
 export function createLeaderboardMetrics({ db, mirror, logger = console }) {
@@ -211,7 +222,7 @@ export function createLeaderboardMetrics({ db, mirror, logger = console }) {
 
 		// Totals at this moment of what cannot be read over a period afterwards
 		async baseline(config, startsAt, now, guildId) {
-			const metrics = (await service.resolve(config)).filter(m => needsBaseline(m, config.cycle));
+			const metrics = (await service.resolve(config)).filter(m => needsBaseline(m, config));
 			const crowd = metrics.length ? await people() : null;
 			const out = {};
 			for (const metric of metrics) {
@@ -235,7 +246,7 @@ export function createLeaderboardMetrics({ db, mirror, logger = console }) {
 			const allowed = await taking(config);
 			const entries = new Map();
 			for (const metric of metrics) {
-				const based = needsBaseline(metric, config.cycle);
+				const based = needsBaseline(metric, config);
 				const window = { from, to: Math.min(to, now), now, fromDay: from ? dayOf(from) : '0000-00-00', toDay: based ? dayOf(Math.min(to, now)) : toDay, period: based ? 'all' : period };
 				let values;
 				try {
