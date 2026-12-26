@@ -52,8 +52,10 @@ import { Route as AuthenticatedPeopleRouteImport } from './routes/_authenticated
 import { Route as AuthenticatedPermissionsRouteImport } from './routes/_authenticated/permissions'
 import { Route as AuthenticatedPollsRouteImport } from './routes/_authenticated/polls'
 import { Route as AuthenticatedPublicPageRouteImport } from './routes/_authenticated/public-page'
+import { Route as AuthenticatedQuestsRouteImport } from './routes/_authenticated/quests'
 import { Route as AuthenticatedRanksRouteImport } from './routes/_authenticated/ranks'
 import { Route as AuthenticatedRecruitmentRouteImport } from './routes/_authenticated/recruitment'
+import { Route as AuthenticatedRetentionRouteImport } from './routes/_authenticated/retention'
 import { Route as AuthenticatedRoleClaimsRouteImport } from './routes/_authenticated/role-claims'
 import { Route as AuthenticatedRpEventsRouteImport } from './routes/_authenticated/rp-events'
 import { Route as AuthenticatedSanctionsRouteImport } from './routes/_authenticated/sanctions'
@@ -321,6 +323,11 @@ const AuthenticatedPublicPageRoute = AuthenticatedPublicPageRouteImport.update({
   path: '/public-page',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedQuestsRoute = AuthenticatedQuestsRouteImport.update({
+  id: '/quests',
+  path: '/quests',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedRanksRoute = AuthenticatedRanksRouteImport.update({
   id: '/ranks',
   path: '/ranks',
@@ -332,6 +339,11 @@ const AuthenticatedRecruitmentRoute =
     path: '/recruitment',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedRetentionRoute = AuthenticatedRetentionRouteImport.update({
+  id: '/retention',
+  path: '/retention',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedRoleClaimsRoute = AuthenticatedRoleClaimsRouteImport.update({
   id: '/role-claims',
   path: '/role-claims',
@@ -624,8 +636,10 @@ export interface FileRoutesByFullPath {
   '/permissions': typeof AuthenticatedPermissionsRoute
   '/polls': typeof AuthenticatedPollsRoute
   '/public-page': typeof AuthenticatedPublicPageRoute
+  '/quests': typeof AuthenticatedQuestsRoute
   '/ranks': typeof AuthenticatedRanksRoute
   '/recruitment': typeof AuthenticatedRecruitmentRoute
+  '/retention': typeof AuthenticatedRetentionRoute
   '/role-claims': typeof AuthenticatedRoleClaimsRoute
   '/rp-events': typeof AuthenticatedRpEventsRoute
   '/sanctions': typeof AuthenticatedSanctionsRoute
@@ -713,8 +727,10 @@ export interface FileRoutesByTo {
   '/permissions': typeof AuthenticatedPermissionsRoute
   '/polls': typeof AuthenticatedPollsRoute
   '/public-page': typeof AuthenticatedPublicPageRoute
+  '/quests': typeof AuthenticatedQuestsRoute
   '/ranks': typeof AuthenticatedRanksRoute
   '/recruitment': typeof AuthenticatedRecruitmentRoute
+  '/retention': typeof AuthenticatedRetentionRoute
   '/role-claims': typeof AuthenticatedRoleClaimsRoute
   '/rp-events': typeof AuthenticatedRpEventsRoute
   '/sanctions': typeof AuthenticatedSanctionsRoute
@@ -805,8 +821,10 @@ export interface FileRoutesById {
   '/_authenticated/permissions': typeof AuthenticatedPermissionsRoute
   '/_authenticated/polls': typeof AuthenticatedPollsRoute
   '/_authenticated/public-page': typeof AuthenticatedPublicPageRoute
+  '/_authenticated/quests': typeof AuthenticatedQuestsRoute
   '/_authenticated/ranks': typeof AuthenticatedRanksRoute
   '/_authenticated/recruitment': typeof AuthenticatedRecruitmentRoute
+  '/_authenticated/retention': typeof AuthenticatedRetentionRoute
   '/_authenticated/role-claims': typeof AuthenticatedRoleClaimsRoute
   '/_authenticated/rp-events': typeof AuthenticatedRpEventsRoute
   '/_authenticated/sanctions': typeof AuthenticatedSanctionsRoute
@@ -898,8 +916,10 @@ export interface FileRouteTypes {
     | '/permissions'
     | '/polls'
     | '/public-page'
+    | '/quests'
     | '/ranks'
     | '/recruitment'
+    | '/retention'
     | '/role-claims'
     | '/rp-events'
     | '/sanctions'
@@ -987,8 +1007,10 @@ export interface FileRouteTypes {
     | '/permissions'
     | '/polls'
     | '/public-page'
+    | '/quests'
     | '/ranks'
     | '/recruitment'
+    | '/retention'
     | '/role-claims'
     | '/rp-events'
     | '/sanctions'
@@ -1078,8 +1100,10 @@ export interface FileRouteTypes {
     | '/_authenticated/permissions'
     | '/_authenticated/polls'
     | '/_authenticated/public-page'
+    | '/_authenticated/quests'
     | '/_authenticated/ranks'
     | '/_authenticated/recruitment'
+    | '/_authenticated/retention'
     | '/_authenticated/role-claims'
     | '/_authenticated/rp-events'
     | '/_authenticated/sanctions'
@@ -1436,6 +1460,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedPublicPageRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/quests': {
+      id: '/_authenticated/quests'
+      path: '/quests'
+      fullPath: '/quests'
+      preLoaderRoute: typeof AuthenticatedQuestsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/ranks': {
       id: '/_authenticated/ranks'
       path: '/ranks'
@@ -1448,6 +1479,13 @@ declare module '@tanstack/react-router' {
       path: '/recruitment'
       fullPath: '/recruitment'
       preLoaderRoute: typeof AuthenticatedRecruitmentRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/retention': {
+      id: '/_authenticated/retention'
+      path: '/retention'
+      fullPath: '/retention'
+      preLoaderRoute: typeof AuthenticatedRetentionRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/role-claims': {
@@ -1801,8 +1839,10 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedPermissionsRoute: typeof AuthenticatedPermissionsRoute
   AuthenticatedPollsRoute: typeof AuthenticatedPollsRoute
   AuthenticatedPublicPageRoute: typeof AuthenticatedPublicPageRoute
+  AuthenticatedQuestsRoute: typeof AuthenticatedQuestsRoute
   AuthenticatedRanksRoute: typeof AuthenticatedRanksRoute
   AuthenticatedRecruitmentRoute: typeof AuthenticatedRecruitmentRoute
+  AuthenticatedRetentionRoute: typeof AuthenticatedRetentionRoute
   AuthenticatedRoleClaimsRoute: typeof AuthenticatedRoleClaimsRoute
   AuthenticatedRpEventsRoute: typeof AuthenticatedRpEventsRoute
   AuthenticatedSanctionsRoute: typeof AuthenticatedSanctionsRoute
@@ -1890,8 +1930,10 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedPermissionsRoute: AuthenticatedPermissionsRoute,
   AuthenticatedPollsRoute: AuthenticatedPollsRoute,
   AuthenticatedPublicPageRoute: AuthenticatedPublicPageRoute,
+  AuthenticatedQuestsRoute: AuthenticatedQuestsRoute,
   AuthenticatedRanksRoute: AuthenticatedRanksRoute,
   AuthenticatedRecruitmentRoute: AuthenticatedRecruitmentRoute,
+  AuthenticatedRetentionRoute: AuthenticatedRetentionRoute,
   AuthenticatedRoleClaimsRoute: AuthenticatedRoleClaimsRoute,
   AuthenticatedRpEventsRoute: AuthenticatedRpEventsRoute,
   AuthenticatedSanctionsRoute: AuthenticatedSanctionsRoute,

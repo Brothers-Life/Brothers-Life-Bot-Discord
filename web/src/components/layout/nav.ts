@@ -77,6 +77,8 @@ import {
   BadgeCheck,
   MessageSquareText,
   House,
+  ListChecks,
+  UserCheck,
 } from 'lucide-react'
 
 export type NavEntry = {
@@ -112,6 +114,7 @@ export const navSpaces: NavSpace[] = [
         title: 'Jouer et gagner',
         items: [
           { title: 'Classements et concours', short: 'Classements', url: '/leaderboards', icon: Trophy, permission: 'leaderboards.view', keywords: 'classement top concours récompense palier meilleur ligue saison', about: 'Fais s’affronter les joueurs sur leurs heures, leur pêche ou leurs messages, avec un rôle à gagner.' },
+          { title: 'Quêtes de la semaine', short: 'Quêtes', url: '/quests', icon: ListChecks, permission: 'quests.view', keywords: 'quête défi mission hebdo série objectif semaine récompense', about: 'Des petits défis chaque lundi, et une série à ne pas casser.' },
           { title: 'Salons auto et mini-jeux', url: '/channel-features', icon: Hash, permission: 'channelfeatures.view', keywords: 'compteur un mot sticky publication média jeu quiz pendu devine chaîne colis salons automatiques', about: 'Compteur, quiz, pendu, colis surprise… et les règles des salons.' },
           { title: 'Giveaways', url: '/giveaways', icon: Gift, permission: 'giveaways.view', about: 'Offre un lot et laisse le bot tirer au sort.' },
           { title: 'Sondages', url: '/polls', icon: Vote, permission: 'polls.view', about: 'Pose une question, les membres votent d’un clic.' },
@@ -130,6 +133,7 @@ export const navSpaces: NavSpace[] = [
         title: 'Grandir',
         items: [
           { title: 'Invitations', url: '/invites', icon: UserPlus, permission: 'invites.view', keywords: 'inviter invite parrainage classement top concours lien', about: 'Récompense ceux qui font venir du monde.' },
+          { title: 'Rétention', url: '/retention', icon: UserCheck, permission: 'stats.view', keywords: 'nouveaux arrivées départs rester partir revenir accueillir actifs', about: 'Combien de nouveaux restent, et quand les autres partent.' },
           { title: 'Statistiques', url: '/stats', icon: ChartColumn, permission: 'stats.view', about: 'Messages, vocal, heures de pointe : ce qui bouge sur Discord.' },
         ],
       },

@@ -274,7 +274,7 @@ export function createQuests({ db, settings, network, audit, executor, members, 
 			await q.posted.run(config.channelId, id, hash, null, week.id);
 		}
 		catch (error) {
-			await q.posted.run(messageId ? week.channelId : config.channelId, messageId, null, `Message non envoyé : ${error.message}`.slice(0, 300), week.id);
+			await q.posted.run(messageId ? week.channelId : config.channelId, messageId, null, /Missing (Access|Permissions)/.test(error.message) ? 'Le bot n’a pas le droit d’écrire dans ce salon.' : `Message non envoyé : ${error.message}`.slice(0, 300), week.id);
 			logger.warn(`Quests: message on ${guildId} failed:`, error.message);
 		}
 	}

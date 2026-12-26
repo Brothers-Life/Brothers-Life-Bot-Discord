@@ -156,7 +156,7 @@ test('quests: other quests for the week keep those who finished', async () => {
 test('quests: the message follows its channel, an error is shown then forgotten', async () => {
 	const { quests, owner, executor, config } = await setup();
 	executor.failOn.add(CHANNEL);
-	assert.match((await quests.save(owner, MAIN, config())).week.error, /Missing Access/);
+	assert.match((await quests.save(owner, MAIN, config())).week.error, /pas le droit d’écrire/);
 	executor.failOn.delete(CHANNEL);
 	await quests.tick();
 	assert.equal((await quests.state(owner, MAIN)).week.error, null);
