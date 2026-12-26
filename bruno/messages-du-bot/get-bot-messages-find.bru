@@ -1,0 +1,24 @@
+meta {
+  name: GET /bot-messages/find
+  type: http
+  seq: 4
+}
+
+get {
+  url: {{baseUrl}}/api/bot-messages/find
+  body: none
+  auth: inherit
+}
+
+params:query {
+  ~link: 
+}
+
+docs {
+  Consulter — `GET /api/bot-messages/find`
+
+  Permission requise : `botmessages.manage`
+
+  Paramètres de requête :
+  - `link` (string) — obligatoire
+}

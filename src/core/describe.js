@@ -237,6 +237,14 @@ const TITLES = {
 	'takeovers.remove_entry': 'Inscription à une reprise écartée',
 	'takeovers.convoke': 'Inscrits à une reprise prévenus',
 	'takeovers.finish': 'Repreneur annoncé',
+	'roleclaims.panel_create': 'Panneau de rôles créé',
+	'roleclaims.panel_update': 'Panneau de rôles modifié',
+	'roleclaims.panel_delete': 'Panneau de rôles supprimé',
+	'roleclaims.request': 'Rôle demandé',
+	'roleclaims.approve': 'Demande de rôle acceptée',
+	'roleclaims.reject': 'Demande de rôle refusée',
+	'roleclaims.cancel': 'Demande de rôle annulée',
+	'botmessages.edit': 'Message du bot modifié',
 	'absences.config': 'Réglages des absences modifiés',
 	'absences.declare': 'Absence déclarée',
 	'absences.approve': 'Absence validée',
@@ -327,7 +335,7 @@ const COLORS = {
 	'tickets.close_request': 'info',
 };
 
-const PERSON_ACTIONS = /^(sanctions|moderation|members|fivemroles|absences|recruitment|dms|verification|appeals|temp_roles|restrictions)\.|^ranks\.(assign|unassign)/;
+const PERSON_ACTIONS = /^(sanctions|moderation|members|fivemroles|absences|recruitment|dms|verification|appeals|temp_roles|restrictions)\.|^ranks\.(assign|unassign)|^roleclaims\.(request|approve|reject|cancel)$/;
 
 // Color from the verb when the action has none of its own: creations green, removals red, the rest blurple
 function verbColor(action) {

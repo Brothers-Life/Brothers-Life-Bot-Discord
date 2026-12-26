@@ -49,6 +49,8 @@ import { createRecruitment } from './recruitment.js';
 import { createFormChats } from './formChats.js';
 import { createTakeovers } from './takeovers.js';
 import { createAbsences } from './absences.js';
+import { createRoleClaims } from './roleClaims.js';
+import { createBotMessages } from './botMessages.js';
 import { createStreams } from './streams.js';
 import { createFeeds } from './feeds.js';
 import { createFivem } from './fivem.js';
@@ -84,6 +86,8 @@ export const BOT_SERVICES = new Set([
 	'moderation', 'channelSchedules', 'meetings',
 	// Searches read the member lists the bot keeps in memory: one call instead of one per server
 	'members',
+	// One request at a time per member, whether it comes from Discord or the panel
+	'roleClaims',
 ]);
 
 // Wires every core service together. `executor` is the only door to Discord:
@@ -116,6 +120,10 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 	const staffSync = createStaffSync({ db, network, ranks, audit, executor, settings, logs, logger, delayMs: process.env.NODE_TEST_CONTEXT ? 5000 : 1500 });
 	const members = createMembers({ db, network, ranks, sanctions, audit, executor });
 	const moderation = createModeration({ db, network, ranks, audit, executor, settings, members, logs, logger });
+	const roleClaims = createRoleClaims({ db, network, ranks, audit, executor, members, moderation, logger });
+	logs.registerCategory('roleclaims', 'Rôles à réclamer (panneaux, demandes, décisions)');
+	const botMessages = createBotMessages({ db, network, audit, executor, logger });
+	logs.registerCategory('botmessages', 'Messages du bot modifiés depuis le panel');
 	const roleImport = createRoleImport({ db, network, ranks, staffSync, executor, audit });
 	const files = createFiles({ db });
 	const uploads = createUploads({ files });
@@ -238,7 +246,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 		await network.replay(entry);
 	}
 
-	const core = { db, config, executor, cache, files, variables, settings, audit, network, ranks, logs, sessions, apiKeys, sanctions, sanctionTemplates, music, memberInsights, channelFeatures, verification, embedBuilder, appeals, channelSchedules, archives, meetings, fivemMirror, fivemData, fivemRoles, gameSanctions, restrictions, moderation, events, automod, staffSync, members, tickets, permissionSync, roleImport, announcements, uploads, onboarding, antiraid, stats, voiceRooms, liveMessages, changelog, polls, giveaways, feedback, recruitment, formChats, takeovers, absences, streams, fivem, dms, templates, customCommands, backups, staffActivity, rpEvents, antinuke, fivemEvents, feeds, tebex, serverLinks, invites };
+	const core = { db, config, executor, cache, files, variables, settings, audit, network, ranks, logs, sessions, apiKeys, sanctions, sanctionTemplates, music, memberInsights, channelFeatures, verification, embedBuilder, appeals, channelSchedules, archives, meetings, fivemMirror, fivemData, fivemRoles, gameSanctions, restrictions, moderation, events, automod, staffSync, members, tickets, permissionSync, roleImport, announcements, uploads, onboarding, antiraid, stats, voiceRooms, liveMessages, changelog, polls, giveaways, feedback, recruitment, formChats, takeovers, absences, streams, fivem, dms, templates, customCommands, backups, staffActivity, rpEvents, antinuke, fivemEvents, feeds, tebex, serverLinks, invites, roleClaims, botMessages };
 	// FiveM telemetry (bl_telemetry): every process works on the database itself, the API takes the batches
 	core.telemetry = createTelemetry({ db, settings, logs, audit, config, logger, fetchImpl, notifications: () => core.notifications, usedPct: () => core.storage.usedPct() });
 	for (const name of BOT_SERVICES) core[name] = shared(name, core[name]);
@@ -247,6 +255,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 	// Panel notification center: other features call core.notifications.push({ permission, title, body, url, guildId })
 	core.notifications = createNotifications({ db });
 	core.notifications.registerType('invite_contest', { label: 'Concours d’invitations terminés', permission: 'invites.manage' });
+	core.notifications.registerType('role_claim', { label: 'Demandes de rôle à traiter', permission: 'roleclaims.review' });
 	attachNotificationSources({ notifications: core.notifications, audit, tickets, network, executor, logger });
 	// Public page (no login); the maintenance block shows only when a fivemEvents service exists
 	core.publicPage = createPublicPage({ settings, audit, network, ranks, executor, fivem: core.fivem, rpEvents, recruitment, logger, maintenance: () => core.fivemEvents?.publicState?.() ?? null });

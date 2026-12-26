@@ -10,6 +10,9 @@ import { takeoverPanelPayload } from './takeoversUi.js';
 import { fivemPayload } from './fivemUi.js';
 import { rpEventPayload } from './rpEventsUi.js';
 import { absencePayload } from './absencesUi.js';
+import { roleClaimPayload, rolePanelPayload } from './roleClaimsUi.js';
+import { editBody, readMessage, summarize } from './messageEditor.js';
+import { ValidationError } from '../core/errors.js';
 import { musicPayload } from './musicUi.js';
 import { builtPayload, verificationPanelPayload } from './channelsUi.js';
 import { appealPayload } from './appealsUi.js';
@@ -93,6 +96,11 @@ function toFiles(files = []) {
 
 const TICKET_MEMBER = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.AttachFiles, PermissionFlagsBits.EmbedLinks];
 
+function canRead(channel) {
+	const me = channel.guild.members.me;
+	return Boolean(me && channel.permissionsFor(me)?.has([PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory]));
+}
+
 function canSend(channel) {
 	const me = channel.guild.members.me;
 	return Boolean(me && channel.permissionsFor(me)?.has(LOG_PERMISSIONS));
@@ -135,6 +143,13 @@ export function createExecutor(client) {
 	// Discord refuses the same full list twice within 30 s; a cache far below the member count is loaded again after 10 min
 	const MEMBER_RETRY_MS = 30_000;
 	const MEMBER_RELOAD_MS = 10 * 60_000;
+
+	// A message of a channel (or thread) of this server; null when it is gone or out of reach
+	async function botMessageOf(guildId, channelId, messageId) {
+		const channel = await client.channels.fetch(channelId).catch(() => null);
+		if (channel?.guildId !== guildId || !channel.isTextBased()) return null;
+		return channel.messages.fetch({ message: messageId, force: true }).catch(() => null);
+	}
 
 	function guildOf(guildId) {
 		const guild = client.guilds.cache.get(guildId);
@@ -599,6 +614,90 @@ export function createExecutor(client) {
 			return (await channel.send({ ...payload, content, allowedMentions: { roles: pingRoleIds, users: [] } })).id;
 		},
 
+		// --- Roles to claim ------------------------------------------------------------------
+		async publishRolePanel(channelId, messageId, panel) {
+			const channel = await client.channels.fetch(channelId);
+			const payload = rolePanelPayload(panel);
+			const existing = messageId ? await channel.messages.fetch(messageId).catch(() => null) : null;
+			if (existing) {
+				await existing.edit(payload);
+				return messageId;
+			}
+			return (await channel.send(payload)).id;
+		},
+
+		async upsertRoleClaimMessage(channelId, messageId, view, { pingRoleIds = [] } = {}) {
+			const channel = await client.channels.fetch(channelId);
+			const payload = roleClaimPayload(view);
+			if (messageId) {
+				// Deleted by hand: the decision does not post it again
+				const existing = await channel.messages.fetch(messageId).catch(() => null);
+				if (existing) await existing.edit(payload);
+				return messageId;
+			}
+			const content = pingRoleIds.length ? pingRoleIds.map(id => `<@&${id}>`).join(' ') : undefined;
+			return (await channel.send({ ...payload, content, allowedMentions: { roles: pingRoleIds, users: [] } })).id;
+		},
+
+		// --- Messages of the bot, edited from the panel ----------------------------------------
+		// { message } or { message: null, reason: 'missing' | 'not_mine' }
+		async getBotMessage(guildId, channelId, messageId) {
+			const message = await botMessageOf(guildId, channelId, messageId);
+			if (!message) return { message: null, reason: 'missing' };
+			return message.author.id === client.user.id ? { message: readMessage(message) } : { message: null, reason: 'not_mine' };
+		},
+
+		async editBotMessage(guildId, channelId, messageId, payload) {
+			const message = await botMessageOf(guildId, channelId, messageId);
+			if (message?.author.id !== client.user.id) throw new ValidationError('Message introuvable.');
+			const body = editBody(message, payload);
+			try {
+				await message.edit(body);
+			}
+			catch (error) {
+				throw new ValidationError(`Discord refuse la modification : ${error.message}`);
+			}
+		},
+
+		// One channel: up to 500 messages read from `before`, `next` to go on. Whole server: the last 100 messages of
+		// each channel the bot can read, except `skip`
+		async listBotMessages(guildId, { channelId = null, before = null, skip = [] } = {}) {
+			const guild = guildOf(guildId);
+			const mine = batch => [...batch.values()].filter(m => m.author.id === client.user.id).map(summarize);
+			if (channelId) {
+				const channel = await client.channels.fetch(channelId).catch(() => null);
+				if (channel?.guildId !== guildId || !canRead(channel)) throw new ValidationError('Le bot ne peut pas lire ce salon.');
+				const items = [];
+				let next = before;
+				for (let page = 0; page < 5 && items.length < 50; page++) {
+					const batch = await channel.messages.fetch({ limit: 100, before: next ?? undefined, cache: false });
+					items.push(...mine(batch));
+					next = batch.size === 100 ? batch.last().id : null;
+					if (!next) break;
+				}
+				return { items, next, channels: 1, unread: 0 };
+			}
+			const ignored = new Set(skip);
+			const readable = [...guild.channels.cache.values()].filter(c => c.isTextBased() && !ignored.has(c.id) && canRead(c));
+			// Quiet channels are not read at all: no message was ever sent there
+			const channels = readable.filter(c => c.lastMessageId).slice(0, 300);
+			const items = [];
+			let unread = 0;
+			const queue = [...channels];
+			await Promise.all(Array.from({ length: 6 }, async () => {
+				for (let channel = queue.shift(); channel; channel = queue.shift()) {
+					try {
+						items.push(...mine(await channel.messages.fetch({ limit: 100, cache: false })));
+					}
+					catch {
+						unread++;
+					}
+				}
+			}));
+			items.sort((a, b) => b.createdAt - a.createdAt);
+			return { items: items.slice(0, 1500), next: null, channels: channels.length, unread };
+		},
+
 		// --- Suggestions and bugs ------------------------------------------------------------
 		async upsertFeedbackMessage(channelId, messageId, view, { thread = false, pingRoleIds = [] } = {}) {
 			const channel = await client.channels.fetch(channelId);
@@ -1004,13 +1103,14 @@ export function createExecutor(client) {
 		},
 
 		// Message edited in the panel ({ content, embed }), with files (image cards) and allowed user pings
-		async sendMessage(channelId, { payload, files = [], mentionUserIds = [], mentionRoleIds = [] }) {
+		async sendMessage(channelId, { payload, files = [], mentionUserIds = [], mentionRoleIds = [], replyTo = null }) {
 			const channel = await client.channels.fetch(channelId);
 			const message = await channel.send({
 				content: payload.content || undefined,
 				embeds: buildEmbeds(payload),
 				files: files.map(f => new AttachmentBuilder(f.buffer, { name: f.name })),
 				allowedMentions: { users: mentionUserIds, roles: mentionRoleIds },
+				...(replyTo ? { reply: { messageReference: replyTo, failIfNotExists: false } } : {}),
 			});
 			return message.id;
 		},

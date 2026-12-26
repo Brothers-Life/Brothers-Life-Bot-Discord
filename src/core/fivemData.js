@@ -578,18 +578,22 @@ export function createFivemData({ db, mirror, audit, logger = console, now = Dat
 			}
 			return users.map((u) => {
 				const held = new Map();
-				const add = (name, type, grade, holder) => {
+				// flag: "boss" as written on the character, used when the list of grades does not say
+				const add = (name, type, grade, holder, flag = false) => {
 					if (!name || name === 'none' || name === 'unemployed') return;
 					const key = `${type}:${name}`;
 					const cur = held.get(key);
-					if (!cur || grade > cur.grade) held.set(key, { name, type, grade, label: groups.get(name)?.label ?? name, gradeLabel: groups.get(name)?.grades?.[grade]?.name ?? null, character: holder });
+					const known = groups.get(name)?.grades?.[grade];
+					const isBoss = known ? Boolean(known.isboss) : Boolean(flag);
+					if (!cur || grade > cur.grade) held.set(key, { name, type, grade, label: groups.get(name)?.label ?? name, gradeLabel: known?.name ?? null, character: holder, isBoss: isBoss || Boolean(cur?.isBoss) });
+					else if (isBoss) cur.isBoss = true;
 				};
 				for (const c of byUser.get(u.userid) ?? []) {
 					const name = character(c, groups).name;
 					const job = json(c.job, {});
 					const gang = json(c.gang, {});
-					add(job.name, 'job', Number(job.grade?.level ?? job.grade ?? 0), name);
-					add(gang.name, 'gang', Number(gang.grade?.level ?? gang.grade ?? 0), name);
+					add(job.name, 'job', Number(job.grade?.level ?? job.grade ?? 0), name, job.isboss);
+					add(gang.name, 'gang', Number(gang.grade?.level ?? gang.grade ?? 0), name, gang.isboss);
 					for (const g of byCid.get(c.citizenid) ?? []) add(g.name, g.type === 'gang' ? 'gang' : 'job', Number(g.grade ?? 0), name);
 				}
 				const role = [u.license, u.license2].map(l => l && staffBy.get(hash(l))).filter(Boolean).sort((a, b) => Number(b.id) - Number(a.id))[0];

@@ -1,0 +1,25 @@
+meta {
+  name: PUT /role-claims/:guildId/panels
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/api/role-claims/:guildId/panels
+  body: json
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+body:json {
+  {}
+}
+
+docs {
+  Remplacer — `PUT /api/role-claims/:guildId/panels`
+
+  Permission requise : `roleclaims.manage`
+}

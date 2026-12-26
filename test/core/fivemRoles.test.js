@@ -160,3 +160,31 @@ test('fivem roles: a member joining gets their roles, arrivals grouped', async (
 	// Only the newcomer: the ex-cop keeps their role until the periodic pass
 	assert.deepEqual(executor.memberRoles.get(`${MAIN}:${EX_COP}`), [LSPD]);
 });
+
+test('fivem roles: bosses of any job or gang, with exceptions, per server', async () => {
+	const ctx = await withNetwork();
+	const { core, executor, owner } = ctx;
+	executor.roles.set(MAIN, [{ id: LSPD, name: 'Patron', color: '#0000ff', editable: true }, { id: SERGEANT, name: 'Chef de groupe', color: '#0000ff', editable: true }]);
+	const boss = (...args) => ({ ...group(...args), isBoss: true });
+	let accounts = [
+		{ userId: 1, username: 'patron', discordId: COP, groups: [boss('mechanic', 'job', 4, 'Benny’s')], staff: null },
+		{ userId: 2, username: 'chief', discordId: EX_COP, groups: [boss('police', 'job', 9, 'LSPD')], staff: null },
+		{ userId: 3, username: 'leader', discordId: ADMIN, groups: [boss('ballas', 'gang', 3, 'Ballas'), group('mechanic', 'job', 3, 'Benny’s')], staff: null },
+	];
+	for (const id of [COP, EX_COP, ADMIN]) executor.memberRoles.set(`${MAIN}:${id}`, []);
+	const roles = createFivemRoles({ fivemData: { memberships: async () => accounts }, settings: core.settings, executor, network: core.network, audit: core.audit, logs: core.logs, logger: { warn: () => undefined } });
+	await roles.setLinks(owner, [
+		{ kind: 'job', name: '*', boss: true, minGrade: 3, except: ['police'], guildId: MAIN, roleId: LSPD },
+		{ kind: 'gang', name: '*', boss: true, guildId: MAIN, roleId: SERGEANT },
+	]);
+	assert.equal((await roles.links())[0].minGrade, 0);
+	await roles.setAuto(owner, { enabled: true });
+	await roles.tick();
+	assert.deepEqual([COP, EX_COP, ADMIN].map(id => executor.memberRoles.get(`${MAIN}:${id}`)), [[LSPD], [], [SERGEANT]]);
+
+	// The company changes hands
+	accounts = accounts.map(a => (a.userId === 1 ? { ...a, groups: [group('mechanic', 'job', 2, 'Benny’s')] } : a));
+	await roles.tick();
+	assert.deepEqual(executor.memberRoles.get(`${MAIN}:${COP}`), []);
+	assert.throws(() => normalizeLinks([{ kind: 'staff', name: '*', guildId: MAIN, roleId: STAFF }]), ValidationError);
+});

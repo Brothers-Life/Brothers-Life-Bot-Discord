@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils'
 import { useMe } from '@/hooks/use-me'
 import { EmptyState, Notice, Pill, Section, StatCards, UserAvatar } from '@/components/app/ui'
 import { useConfirm } from '@/components/app/confirm'
+import { RolesPicker } from '@/components/app/pickers'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -15,7 +16,8 @@ import { Switch } from '@/components/ui/switch'
 import { ago } from '@/lib/format'
 
 type Kind = 'job' | 'gang' | 'staff'
-type RoleLink = { id?: string; kind: Kind; name: string; minGrade: number; guildId: string; roleId: string }
+// name '*': every job (or gang) except those of `except` · boss: the bosses only, whatever their grade
+type RoleLink = { id?: string; kind: Kind; name: string; minGrade: number; boss?: boolean; except?: string[]; guildId: string; roleId: string }
 type DiscordRole = { id: string; name: string; color: string; editable: boolean }
 type Auto = { enabled: boolean; lastRun: number | null; last: { added: number; removed: number; failed: number } | null; held: number | null }
 type Setup = {
@@ -35,6 +37,9 @@ type Check = {
 }
 
 const KIND_LABEL: Record<Kind, string> = { job: 'Métier', gang: 'Gang', staff: 'Rôle staff' }
+const ANY = '*'
+const ANY_LABEL = { job: 'Tous les métiers', gang: 'Tous les groupes' }
+const BOSS_LABEL = { job: 'Patron seulement', gang: 'Chef seulement' }
 
 // Discord roles checked against the game: links, then the report of differences with fix buttons
 export function RolesTab({ onOpen }: { onOpen: (userId: number) => void }) {
@@ -98,9 +103,11 @@ function Links({ setup, editable }: { setup: Setup; editable: boolean }) {
   return (
     <Section
       title='Liaisons jeu → Discord'
-      description='Chaque ligne dit : ce métier (à partir de ce grade), ce gang ou ce rôle staff en jeu donne ce rôle Discord. Le jeu fait foi.'
+      description='Chaque ligne dit : ce métier (à partir de ce grade, ou son patron seulement), ce groupe ou ce rôle staff en jeu donne ce rôle Discord sur ce serveur. Le jeu fait foi.'
       actions={editable && (
-        <div className='flex gap-2'>
+        <div className='flex flex-wrap gap-2'>
+          <Button variant='outline' size='sm' disabled={!main} onClick={() => setDraft([...links, { kind: 'job', name: ANY, boss: true, except: [], minGrade: 0, guildId: main?.id ?? '', roleId: '' }])}><Plus /> Patrons</Button>
+          <Button variant='outline' size='sm' disabled={!main} onClick={() => setDraft([...links, { kind: 'gang', name: ANY, boss: true, except: [], minGrade: 0, guildId: main?.id ?? '', roleId: '' }])}><Plus /> Chefs de groupe</Button>
           <Button variant='outline' size='sm' disabled={!main} onClick={() => setDraft([...links, { kind: 'job', name: setup.catalog.jobs[0]?.name ?? '', minGrade: 0, guildId: main?.id ?? '', roleId: '' }])}><Plus /> Ajouter</Button>
           {draft && <Button size='sm' loading={save.isPending} disabled={links.some((l) => !l.name || !l.roleId)} onClick={() => save.mutate()}>Enregistrer</Button>}
         </div>
@@ -120,23 +127,32 @@ function Links({ setup, editable }: { setup: Setup; editable: boolean }) {
                 return (
                   <tr key={l.id ?? `new-${i}`}>
                     <td className='px-4 py-2'>
-                      <Select value={l.kind} disabled={!editable} onValueChange={(v) => update(i, { kind: v as Kind, name: options(v as Kind)[0]?.name ?? '', minGrade: 0 })}>
+                      <Select value={l.kind} disabled={!editable} onValueChange={(v) => update(i, { kind: v as Kind, name: options(v as Kind)[0]?.name ?? '', minGrade: 0, boss: v !== 'staff' && l.boss, except: [] })}>
                         <SelectTrigger aria-label='Type' className='w-32'><SelectValue /></SelectTrigger>
                         <SelectContent>{(Object.keys(KIND_LABEL) as Kind[]).map((k) => <SelectItem key={k} value={k}>{KIND_LABEL[k]}</SelectItem>)}</SelectContent>
                       </Select>
                     </td>
                     <td className='px-2'>
-                      <Select value={l.name || undefined} disabled={!editable} onValueChange={(v) => update(i, { name: v, minGrade: 0 })}>
+                      <Select value={l.name || undefined} disabled={!editable} onValueChange={(v) => update(i, { name: v, minGrade: 0, except: [] })}>
                         <SelectTrigger aria-label='Métier, gang ou rôle staff' className='w-52'><SelectValue placeholder='Choisir' /></SelectTrigger>
-                        <SelectContent>{list.map((o) => <SelectItem key={o.name} value={o.name}>{o.label} <span className='text-muted-foreground'>({o.name})</span></SelectItem>)}</SelectContent>
+                        <SelectContent>
+                          {l.kind !== 'staff' && <SelectItem value={ANY}>{ANY_LABEL[l.kind]}</SelectItem>}
+                          {list.map((o) => <SelectItem key={o.name} value={o.name}>{o.label} <span className='text-muted-foreground'>({o.name})</span></SelectItem>)}
+                        </SelectContent>
                       </Select>
+                      {l.name === ANY && (
+                        <div className='mt-1.5 w-52'>
+                          <RolesPicker roles={list.map((o) => ({ id: o.name, name: o.label, color: '#000000', position: 0 }))} value={l.except ?? []} disabled={!editable} onChange={(except) => update(i, { except })} label='Exceptions' prefix='' placeholder='Sauf… (aucune exception)' />
+                        </div>
+                      )}
                     </td>
                     <td className='px-2'>
                       {l.kind === 'staff' ? <span className='text-muted-foreground'>—</span> : (
-                        <Select value={String(l.minGrade)} disabled={!editable} onValueChange={(v) => update(i, { minGrade: Number(v) })}>
+                        <Select value={l.boss ? 'boss' : String(l.minGrade)} disabled={!editable} onValueChange={(v) => update(i, v === 'boss' ? { boss: true, minGrade: 0 } : { boss: false, minGrade: Number(v) })}>
                           <SelectTrigger aria-label='Grade minimum' className='w-40'><SelectValue /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value='0'>Tous les grades</SelectItem>
+                            <SelectItem value='boss'>{BOSS_LABEL[l.kind]}</SelectItem>
                             {grades.filter((g) => g.grade > 0).map((g) => <SelectItem key={g.grade} value={String(g.grade)}>{g.grade} · {g.name}</SelectItem>)}
                           </SelectContent>
                         </Select>

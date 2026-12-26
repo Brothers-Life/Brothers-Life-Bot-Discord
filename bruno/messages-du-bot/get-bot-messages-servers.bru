@@ -1,0 +1,17 @@
+meta {
+  name: GET /bot-messages/servers
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{baseUrl}}/api/bot-messages/servers
+  body: none
+  auth: inherit
+}
+
+docs {
+  Consulter — `GET /api/bot-messages/servers`
+
+  Permission requise : `botmessages.manage`
+}

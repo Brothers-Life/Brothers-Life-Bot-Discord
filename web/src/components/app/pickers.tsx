@@ -11,8 +11,10 @@ function roleColor(color: string) {
 }
 
 // Several Discord roles, in a popover with checkboxes
-export function RolesPicker({ roles, value, onChange, disabled, placeholder = 'Aucun rôle', label }: {
+export function RolesPicker({ roles, value, onChange, disabled, placeholder = 'Aucun rôle', label, prefix = '@' }: {
   roles: Role[]
+  // Also used for other lists (channels: '#', jobs: '')
+  prefix?: string
   value: string[]
   onChange: (ids: string[]) => void
   disabled?: boolean
@@ -24,7 +26,7 @@ export function RolesPicker({ roles, value, onChange, disabled, placeholder = 'A
     <Popover>
       <PopoverTrigger asChild>
         <Button type='button' variant='outline' className='h-auto min-h-9 w-full justify-start whitespace-normal text-start font-normal' disabled={disabled} aria-label={label}>
-          {names.length ? names.map((n) => `@${n}`).join(', ') : <span className='text-muted-foreground'>{placeholder}</span>}
+          {names.length ? names.map((n) => `${prefix}${n}`).join(', ') : <span className='text-muted-foreground'>{placeholder}</span>}
         </Button>
       </PopoverTrigger>
       <PopoverContent align='start' className='max-h-72 w-72 overflow-y-auto p-1'>

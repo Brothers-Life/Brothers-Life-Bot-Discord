@@ -535,7 +535,7 @@ export type OnboardingSection = {
 }
 
 export type OnboardingConfig = {
-  welcome: OnboardingSection & { includeBots: boolean; dm: { enabled: boolean; payload: MessagePayload } }
+  welcome: OnboardingSection & { includeBots: boolean; variants: string[]; reply: { enabled: boolean; channelIds: string[]; words: string[]; texts: string[]; cooldownSeconds: number; includeBots: boolean }; dm: { enabled: boolean; payload: MessagePayload } }
   leave: OnboardingSection
   boost: OnboardingSection & { bonusRoleIds: string[]; end: { enabled: boolean; payload: MessagePayload }; dm: { enabled: boolean; payload: MessagePayload } }
   autoroles: { humanRoleIds: string[]; botRoleIds: string[] }

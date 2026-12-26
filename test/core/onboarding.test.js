@@ -108,3 +108,28 @@ test('cards: layers validated, uploads by content, rendered with an uploaded bac
 	const preview = await core.onboarding.previewCard(MAIN, { width: 400, height: 200, background: { type: 'image', image: `upload:${upload.id}` }, layers: [{ type: 'avatar', x: 200, y: 100, size: 80 }] });
 	assert.ok(preview.length > 100);
 });
+
+test('welcome: a text drawn at random for each arrival, never twice in a row', async () => {
+	const { core, owner, executor } = await setup();
+	const saved = await core.onboarding.save(owner, MAIN, { welcome: { enabled: true, channelId: WELCOME, payload: { content: 'A {user}' }, variants: ['B {user}', ' ', 'C {user}'] } });
+	assert.deepEqual(saved.welcome.variants, ['B {user}', 'C {user}']);
+	for (let i = 0; i < 40; i++) await core.onboarding.memberJoined(MAIN, MEMBER);
+	const seen = executor.messages.map(m => m.payload.content);
+	assert.deepEqual([...new Set(seen)].sort(), ['A', 'B', 'C'].map(l => `${l} <@${MEMBER.id}>`));
+	assert.ok(seen.every((text, i) => text !== seen[i - 1]));
+	await assert.rejects(core.onboarding.save(owner, MAIN, { welcome: { variants: ['x'.repeat(2001)] } }), ValidationError);
+});
+
+test('welcome: the bot answers those who wish a welcome in the chosen channel', async () => {
+	const { core, owner, executor } = await setup();
+	await assert.rejects(core.onboarding.save(owner, MAIN, { welcome: { reply: { enabled: true } } }), /salon/);
+	await core.onboarding.save(owner, MAIN, { welcome: { reply: { enabled: true, channelIds: [WELCOME], texts: ['Oui {user.name} !'], cooldownSeconds: 30 } } });
+	const say = (content, extra = {}) => core.onboarding.onMessage({ guildId: MAIN, channelId: WELCOME, messageId: '630000000000000001', content, author: MEMBER, ...extra });
+	assert.equal(await say('Salut tout le monde'), false);
+	assert.equal(await say('bienvenue', { channelId: '610000000000000009' }), false);
+	assert.equal(await say('bienvenue', { author: { ...MEMBER, bot: true } }), false, 'other bots only when asked');
+	assert.equal(await say('BIENVENUE!! <@1>'), true);
+	assert.equal(executor.messages[0].payload.content, 'Oui Léa !');
+	assert.equal(executor.messages[0].replyTo, '630000000000000001');
+	assert.equal(await say('bvn'), false, 'one answer for a burst of welcomes');
+});

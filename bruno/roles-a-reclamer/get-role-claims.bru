@@ -1,0 +1,17 @@
+meta {
+  name: GET /role-claims
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/role-claims
+  body: none
+  auth: inherit
+}
+
+docs {
+  Consulter — `GET /api/role-claims`
+
+  Permission requise : `roleclaims.view`
+}

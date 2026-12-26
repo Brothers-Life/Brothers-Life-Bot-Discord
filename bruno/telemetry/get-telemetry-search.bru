@@ -1,7 +1,7 @@
 meta {
   name: GET /telemetry/search
   type: http
-  seq: 28
+  seq: 31
 }
 
 get {
@@ -13,6 +13,7 @@ get {
 params:query {
   ~q: 
   ~days: 
+  ~part: 
 }
 
 docs {
@@ -23,4 +24,5 @@ docs {
   Paramètres de requête :
   - `q` (string) — obligatoire
   - `days` (integer)
+  - `part` ("players" | "events" | "console")
 }

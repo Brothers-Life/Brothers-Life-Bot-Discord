@@ -1,0 +1,27 @@
+meta {
+  name: PUT /bot-messages/:guildId/:channelId/:messageId
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/api/bot-messages/:guildId/:channelId/:messageId
+  body: json
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+  channelId: 
+  messageId: 
+}
+
+body:json {
+  {}
+}
+
+docs {
+  Remplacer — `PUT /api/bot-messages/:guildId/:channelId/:messageId`
+
+  Permission requise : `botmessages.manage`
+}

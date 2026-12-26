@@ -21,6 +21,7 @@ import { Route as AuthenticatedArchivesRouteImport } from './routes/_authenticat
 import { Route as AuthenticatedAuditRouteImport } from './routes/_authenticated/audit'
 import { Route as AuthenticatedAutomodRouteImport } from './routes/_authenticated/automod'
 import { Route as AuthenticatedBackupsRouteImport } from './routes/_authenticated/backups'
+import { Route as AuthenticatedBotMessagesRouteImport } from './routes/_authenticated/bot-messages'
 import { Route as AuthenticatedChangelogRouteImport } from './routes/_authenticated/changelog'
 import { Route as AuthenticatedChannelFeaturesRouteImport } from './routes/_authenticated/channel-features'
 import { Route as AuthenticatedChannelSchedulesRouteImport } from './routes/_authenticated/channel-schedules'
@@ -51,6 +52,7 @@ import { Route as AuthenticatedPollsRouteImport } from './routes/_authenticated/
 import { Route as AuthenticatedPublicPageRouteImport } from './routes/_authenticated/public-page'
 import { Route as AuthenticatedRanksRouteImport } from './routes/_authenticated/ranks'
 import { Route as AuthenticatedRecruitmentRouteImport } from './routes/_authenticated/recruitment'
+import { Route as AuthenticatedRoleClaimsRouteImport } from './routes/_authenticated/role-claims'
 import { Route as AuthenticatedRpEventsRouteImport } from './routes/_authenticated/rp-events'
 import { Route as AuthenticatedSanctionsRouteImport } from './routes/_authenticated/sanctions'
 import { Route as AuthenticatedServerLinksRouteImport } from './routes/_authenticated/server-links'
@@ -153,6 +155,12 @@ const AuthenticatedBackupsRoute = AuthenticatedBackupsRouteImport.update({
   path: '/backups',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedBotMessagesRoute =
+  AuthenticatedBotMessagesRouteImport.update({
+    id: '/bot-messages',
+    path: '/bot-messages',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedChangelogRoute = AuthenticatedChangelogRouteImport.update({
   id: '/changelog',
   path: '/changelog',
@@ -310,6 +318,11 @@ const AuthenticatedRecruitmentRoute =
     path: '/recruitment',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedRoleClaimsRoute = AuthenticatedRoleClaimsRouteImport.update({
+  id: '/role-claims',
+  path: '/role-claims',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedRpEventsRoute = AuthenticatedRpEventsRouteImport.update({
   id: '/rp-events',
   path: '/rp-events',
@@ -561,6 +574,7 @@ export interface FileRoutesByFullPath {
   '/audit': typeof AuthenticatedAuditRoute
   '/automod': typeof AuthenticatedAutomodRoute
   '/backups': typeof AuthenticatedBackupsRoute
+  '/bot-messages': typeof AuthenticatedBotMessagesRoute
   '/changelog': typeof AuthenticatedChangelogRoute
   '/channel-features': typeof AuthenticatedChannelFeaturesRoute
   '/channel-schedules': typeof AuthenticatedChannelSchedulesRoute
@@ -591,6 +605,7 @@ export interface FileRoutesByFullPath {
   '/public-page': typeof AuthenticatedPublicPageRoute
   '/ranks': typeof AuthenticatedRanksRoute
   '/recruitment': typeof AuthenticatedRecruitmentRoute
+  '/role-claims': typeof AuthenticatedRoleClaimsRoute
   '/rp-events': typeof AuthenticatedRpEventsRoute
   '/sanctions': typeof AuthenticatedSanctionsRoute
   '/server-links': typeof AuthenticatedServerLinksRoute
@@ -645,6 +660,7 @@ export interface FileRoutesByTo {
   '/audit': typeof AuthenticatedAuditRoute
   '/automod': typeof AuthenticatedAutomodRoute
   '/backups': typeof AuthenticatedBackupsRoute
+  '/bot-messages': typeof AuthenticatedBotMessagesRoute
   '/changelog': typeof AuthenticatedChangelogRoute
   '/channel-features': typeof AuthenticatedChannelFeaturesRoute
   '/channel-schedules': typeof AuthenticatedChannelSchedulesRoute
@@ -675,6 +691,7 @@ export interface FileRoutesByTo {
   '/public-page': typeof AuthenticatedPublicPageRoute
   '/ranks': typeof AuthenticatedRanksRoute
   '/recruitment': typeof AuthenticatedRecruitmentRoute
+  '/role-claims': typeof AuthenticatedRoleClaimsRoute
   '/rp-events': typeof AuthenticatedRpEventsRoute
   '/sanctions': typeof AuthenticatedSanctionsRoute
   '/server-links': typeof AuthenticatedServerLinksRoute
@@ -732,6 +749,7 @@ export interface FileRoutesById {
   '/_authenticated/audit': typeof AuthenticatedAuditRoute
   '/_authenticated/automod': typeof AuthenticatedAutomodRoute
   '/_authenticated/backups': typeof AuthenticatedBackupsRoute
+  '/_authenticated/bot-messages': typeof AuthenticatedBotMessagesRoute
   '/_authenticated/changelog': typeof AuthenticatedChangelogRoute
   '/_authenticated/channel-features': typeof AuthenticatedChannelFeaturesRoute
   '/_authenticated/channel-schedules': typeof AuthenticatedChannelSchedulesRoute
@@ -762,6 +780,7 @@ export interface FileRoutesById {
   '/_authenticated/public-page': typeof AuthenticatedPublicPageRoute
   '/_authenticated/ranks': typeof AuthenticatedRanksRoute
   '/_authenticated/recruitment': typeof AuthenticatedRecruitmentRoute
+  '/_authenticated/role-claims': typeof AuthenticatedRoleClaimsRoute
   '/_authenticated/rp-events': typeof AuthenticatedRpEventsRoute
   '/_authenticated/sanctions': typeof AuthenticatedSanctionsRoute
   '/_authenticated/server-links': typeof AuthenticatedServerLinksRoute
@@ -820,6 +839,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/automod'
     | '/backups'
+    | '/bot-messages'
     | '/changelog'
     | '/channel-features'
     | '/channel-schedules'
@@ -850,6 +870,7 @@ export interface FileRouteTypes {
     | '/public-page'
     | '/ranks'
     | '/recruitment'
+    | '/role-claims'
     | '/rp-events'
     | '/sanctions'
     | '/server-links'
@@ -904,6 +925,7 @@ export interface FileRouteTypes {
     | '/audit'
     | '/automod'
     | '/backups'
+    | '/bot-messages'
     | '/changelog'
     | '/channel-features'
     | '/channel-schedules'
@@ -934,6 +956,7 @@ export interface FileRouteTypes {
     | '/public-page'
     | '/ranks'
     | '/recruitment'
+    | '/role-claims'
     | '/rp-events'
     | '/sanctions'
     | '/server-links'
@@ -990,6 +1013,7 @@ export interface FileRouteTypes {
     | '/_authenticated/audit'
     | '/_authenticated/automod'
     | '/_authenticated/backups'
+    | '/_authenticated/bot-messages'
     | '/_authenticated/changelog'
     | '/_authenticated/channel-features'
     | '/_authenticated/channel-schedules'
@@ -1020,6 +1044,7 @@ export interface FileRouteTypes {
     | '/_authenticated/public-page'
     | '/_authenticated/ranks'
     | '/_authenticated/recruitment'
+    | '/_authenticated/role-claims'
     | '/_authenticated/rp-events'
     | '/_authenticated/sanctions'
     | '/_authenticated/server-links'
@@ -1155,6 +1180,13 @@ declare module '@tanstack/react-router' {
       path: '/backups'
       fullPath: '/backups'
       preLoaderRoute: typeof AuthenticatedBackupsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/bot-messages': {
+      id: '/_authenticated/bot-messages'
+      path: '/bot-messages'
+      fullPath: '/bot-messages'
+      preLoaderRoute: typeof AuthenticatedBotMessagesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/changelog': {
@@ -1365,6 +1397,13 @@ declare module '@tanstack/react-router' {
       path: '/recruitment'
       fullPath: '/recruitment'
       preLoaderRoute: typeof AuthenticatedRecruitmentRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/role-claims': {
+      id: '/_authenticated/role-claims'
+      path: '/role-claims'
+      fullPath: '/role-claims'
+      preLoaderRoute: typeof AuthenticatedRoleClaimsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/rp-events': {
@@ -1673,6 +1712,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedAuditRoute: typeof AuthenticatedAuditRoute
   AuthenticatedAutomodRoute: typeof AuthenticatedAutomodRoute
   AuthenticatedBackupsRoute: typeof AuthenticatedBackupsRoute
+  AuthenticatedBotMessagesRoute: typeof AuthenticatedBotMessagesRoute
   AuthenticatedChangelogRoute: typeof AuthenticatedChangelogRoute
   AuthenticatedChannelFeaturesRoute: typeof AuthenticatedChannelFeaturesRoute
   AuthenticatedChannelSchedulesRoute: typeof AuthenticatedChannelSchedulesRoute
@@ -1703,6 +1743,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedPublicPageRoute: typeof AuthenticatedPublicPageRoute
   AuthenticatedRanksRoute: typeof AuthenticatedRanksRoute
   AuthenticatedRecruitmentRoute: typeof AuthenticatedRecruitmentRoute
+  AuthenticatedRoleClaimsRoute: typeof AuthenticatedRoleClaimsRoute
   AuthenticatedRpEventsRoute: typeof AuthenticatedRpEventsRoute
   AuthenticatedSanctionsRoute: typeof AuthenticatedSanctionsRoute
   AuthenticatedServerLinksRoute: typeof AuthenticatedServerLinksRoute
@@ -1757,6 +1798,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAuditRoute: AuthenticatedAuditRoute,
   AuthenticatedAutomodRoute: AuthenticatedAutomodRoute,
   AuthenticatedBackupsRoute: AuthenticatedBackupsRoute,
+  AuthenticatedBotMessagesRoute: AuthenticatedBotMessagesRoute,
   AuthenticatedChangelogRoute: AuthenticatedChangelogRoute,
   AuthenticatedChannelFeaturesRoute: AuthenticatedChannelFeaturesRoute,
   AuthenticatedChannelSchedulesRoute: AuthenticatedChannelSchedulesRoute,
@@ -1787,6 +1829,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedPublicPageRoute: AuthenticatedPublicPageRoute,
   AuthenticatedRanksRoute: AuthenticatedRanksRoute,
   AuthenticatedRecruitmentRoute: AuthenticatedRecruitmentRoute,
+  AuthenticatedRoleClaimsRoute: AuthenticatedRoleClaimsRoute,
   AuthenticatedRpEventsRoute: AuthenticatedRpEventsRoute,
   AuthenticatedSanctionsRoute: AuthenticatedSanctionsRoute,
   AuthenticatedServerLinksRoute: AuthenticatedServerLinksRoute,

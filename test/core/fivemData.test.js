@@ -231,6 +231,7 @@ test('fivem data: memberships, catalog, overview and Discord variables', async (
 	const members = await data.memberships();
 	const pedro = members.find(m => m.userId === 1);
 	assert.deepEqual(pedro.groups.map(g => `${g.type}:${g.name}:${g.grade}`).sort(), ['gang:ballas:1', 'job:police:2']);
+	assert.ok(pedro.groups.every(g => g.isBoss === false), 'no grade says "boss" here');
 	assert.equal(pedro.staff.name, 'superadmin');
 	assert.deepEqual(members.find(m => m.userId === 2).groups.map(g => g.name).sort(), ['ems', 'police']);
 

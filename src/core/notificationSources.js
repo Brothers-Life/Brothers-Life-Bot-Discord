@@ -61,6 +61,12 @@ export function attachNotificationSources({ notifications, audit, tickets, netwo
 				url: '/absences',
 			};
 		},
+		'roleclaims.request': async e => ({
+			type: 'role_claim',
+			title: `Demande de rôle : ${e.details?.role ?? ''}`,
+			body: join(await nameOf(e.actorId), await guildName(e.guildId)),
+			url: '/role-claims',
+		}),
 		'antiraid.start': async e => ({
 			type: 'antiraid',
 			title: 'Mode raid activé',

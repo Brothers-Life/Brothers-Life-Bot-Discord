@@ -7,6 +7,8 @@ definePermission('fivemdata.roles', { label: 'Vérifier et corriger les rôles D
 const SNOWFLAKE = /^\d{17,20}$/;
 const KINDS = ['job', 'gang', 'staff'];
 const MAX_LINKS = 200;
+// Name of a link that covers every job, or every gang
+const ANY = '*';
 const AUTO_KEY = 'fivemroles.auto';
 // More removals than this in one automatic pass, and more than half the linked accounts: the game copy is
 // probably incomplete (tables not received yet…), removals are held back until someone checks
@@ -21,8 +23,25 @@ export function normalizeLinks(input) {
 		if (!name) throw new ValidationError('Chaque liaison doit viser un métier, un gang ou un rôle staff.');
 		if (!SNOWFLAKE.test(String(l.guildId)) || !SNOWFLAKE.test(String(l.roleId))) throw new ValidationError('Serveur ou rôle Discord invalide.');
 		const minGrade = l.kind === 'staff' ? 0 : Math.max(0, Math.min(100, Math.round(Number(l.minGrade ?? 0)) || 0));
-		return { id: typeof l.id === 'string' && l.id ? l.id.slice(0, 40) : randomUUID(), kind: l.kind, name, minGrade, guildId: String(l.guildId), roleId: String(l.roleId) };
+		if (name === ANY && l.kind === 'staff') throw new ValidationError('Choisis un rôle staff précis.');
+		const link = { id: typeof l.id === 'string' && l.id ? l.id.slice(0, 40) : randomUUID(), kind: l.kind, name, minGrade, guildId: String(l.guildId), roleId: String(l.roleId) };
+		// Only the bosses, whatever the number of their grade
+		if (l.boss && l.kind !== 'staff') Object.assign(link, { boss: true, minGrade: 0 });
+		// Jobs or gangs left out of "all"
+		if (name === ANY) link.except = [...new Set((Array.isArray(l.except) ? l.except : []).map(x => String(x).trim().slice(0, 80)).filter(Boolean))].slice(0, 200);
+		return link;
 	});
+}
+
+const covers = (link, group) => group.type === link.kind
+	&& (link.name === ANY ? !link.except?.includes(group.name) : group.name === link.name)
+	&& (link.boss ? Boolean(group.isBoss) : group.grade >= link.minGrade);
+
+function describeLink(link) {
+	if (link.kind === 'staff') return `staff ${link.name}`;
+	const what = link.name === ANY ? (link.kind === 'gang' ? 'un groupe' : 'un métier') : link.name;
+	if (link.boss) return `${link.kind === 'gang' ? 'chef' : 'patron'} (${link.name === ANY ? (link.kind === 'gang' ? 'tous les groupes' : 'tous les métiers') : link.name})`;
+	return `${what}${link.minGrade ? ` grade ${link.minGrade}+` : ''}`;
 }
 
 // Discord roles checked against the game: links say "this job (from this grade) / gang / staff role gives this Discord role".
@@ -39,17 +58,12 @@ export function createFivemRoles({ fivemData, settings, executor, network, audit
 	function expectedRoles(account, list) {
 		const expected = new Map();
 		for (const link of list) {
-			let reason = null;
-			if (link.kind === 'staff') {
-				if (account.staff?.name === link.name) reason = `staff ${link.name} en jeu`;
-			}
-			else {
-				const held = account.groups.find(g => g.type === link.kind && g.name === link.name && g.grade >= link.minGrade);
-				if (held) reason = `${held.label}${held.gradeLabel ? ` · ${held.gradeLabel}` : ` · grade ${held.grade}`} (${held.character})`;
-			}
-			if (!reason) continue;
+			const reasons = link.kind === 'staff'
+				? (account.staff?.name === link.name ? [`staff ${link.name} en jeu`] : [])
+				: account.groups.filter(g => covers(link, g)).map(g => `${link.boss ? (g.type === 'gang' ? 'chef : ' : 'patron : ') : ''}${g.label}${g.gradeLabel ? ` · ${g.gradeLabel}` : ` · grade ${g.grade}`} (${g.character})`);
+			if (!reasons.length) continue;
 			const key = `${link.guildId}:${link.roleId}`;
-			expected.set(key, [...(expected.get(key) ?? []), reason]);
+			expected.set(key, [...(expected.get(key) ?? []), ...reasons]);
 		}
 		return expected;
 	}
@@ -91,7 +105,7 @@ export function createFivemRoles({ fivemData, settings, executor, network, audit
 				const expected = account ? expectedRoles(account, list) : new Map();
 				for (const roleId of member.roleIds) {
 					if (expected.has(`${guildId}:${roleId}`)) continue;
-					const why = list.filter(l => l.guildId === guildId && l.roleId === roleId).map(l => (l.kind === 'staff' ? `staff ${l.name}` : `${l.name}${l.minGrade ? ` grade ${l.minGrade}+` : ''}`)).join(' ou ');
+					const why = list.filter(l => l.guildId === guildId && l.roleId === roleId).map(describeLink).join(' ou ');
 					issues.push({
 						key: `remove:${guildId}:${member.id}:${roleId}`, action: 'remove', guildId, userId: member.id, roleId,
 						reason: account ? `n’est plus ${why} en jeu` : 'aucun compte FiveM lié à ce Discord',

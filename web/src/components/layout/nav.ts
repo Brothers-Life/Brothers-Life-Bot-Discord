@@ -78,6 +78,8 @@ import {
   SlidersHorizontal,
   UserCog,
   Image,
+  BadgeCheck,
+  MessageSquareText,
 } from 'lucide-react'
 
 export type NavEntry = {
@@ -181,6 +183,7 @@ export const navSections: NavSection[] = [
     items: [
       { title: 'Annonces', url: '/announcements', icon: Megaphone, permission: 'announcements.view', keywords: 'programmer' },
       { title: 'Créateur d’embeds', url: '/embeds', icon: Braces, permission: 'embeds.view', keywords: 'embed message boutons' },
+      { title: 'Messages du bot', url: '/bot-messages', icon: MessageSquareText, permission: 'botmessages.manage', keywords: 'modifier éditer lien message envoyé corriger' },
       { title: 'Messages dynamiques', url: '/messages', icon: MessagesSquare, permission: 'messages.view' },
       { title: 'Changelog', url: '/changelog', icon: ChangelogIcon, permission: 'changelog.view' },
       { title: 'Streams, vidéos et flux', url: '/streams', icon: Radio, permission: 'notifications.view', keywords: 'twitch youtube kick tiktok rss flux shorts' },
@@ -209,6 +212,7 @@ export const navSections: NavSection[] = [
     icon: Sparkles,
     items: [
       { title: 'Bienvenue et arrivées', url: '/onboarding', icon: DoorOpen, permission: 'onboarding.view', keywords: 'accueil bienvenue règlement boost départ' },
+      { title: 'Rôles à réclamer', url: '/role-claims', icon: BadgeCheck, permission: 'roleclaims.view', keywords: 'rôle demande réclamer menu réaction bouton' },
       { title: 'Statistiques', url: '/stats', icon: ChartColumn, permission: 'stats.view' },
       { title: 'Événements RP', url: '/rp-events', icon: CalendarDays, permission: 'rpevents.view' },
       { title: 'Sondages', url: '/polls', icon: Vote, permission: 'polls.view' },

@@ -1,0 +1,30 @@
+meta {
+  name: PUT /status/storage
+  type: http
+  seq: 3
+}
+
+put {
+  url: {{baseUrl}}/api/status/storage
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "quotaMb": null,
+    "warnPct": 10,
+    "dangerPct": 10
+  }
+}
+
+docs {
+  Remplacer — `PUT /api/status/storage`
+
+  Permission requise : `status.manage`
+
+  Corps JSON :
+  - `quotaMb` (null | integer)
+  - `warnPct` (integer)
+  - `dangerPct` (integer)
+}

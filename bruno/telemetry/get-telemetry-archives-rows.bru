@@ -1,0 +1,34 @@
+meta {
+  name: GET /telemetry/archives/rows
+  type: http
+  seq: 6
+}
+
+get {
+  url: {{baseUrl}}/api/telemetry/archives/rows
+  body: none
+  auth: inherit
+}
+
+params:query {
+  ~source: 
+  ~month: 
+  ~q: 
+  ~kind: 
+  ~part: 
+  ~offset: 
+}
+
+docs {
+  Consulter — `GET /api/telemetry/archives/rows`
+
+  Permission requise : `telemetry.logs`
+
+  Paramètres de requête :
+  - `source` ("events" | "server_logs") — obligatoire
+  - `month` (string) — obligatoire
+  - `q` (string)
+  - `kind` (string)
+  - `part` (integer)
+  - `offset` (integer)
+}

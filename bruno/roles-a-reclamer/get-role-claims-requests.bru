@@ -1,0 +1,26 @@
+meta {
+  name: GET /role-claims/requests
+  type: http
+  seq: 7
+}
+
+get {
+  url: {{baseUrl}}/api/role-claims/requests
+  body: none
+  auth: inherit
+}
+
+params:query {
+  ~guildId: 
+  ~status: 
+}
+
+docs {
+  Consulter — `GET /api/role-claims/requests`
+
+  Permission requise : `roleclaims.view`
+
+  Paramètres de requête :
+  - `guildId` (string)
+  - `status` ("pending" | "approved" | "rejected" | "cancelled")
+}

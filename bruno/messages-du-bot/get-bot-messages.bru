@@ -1,0 +1,28 @@
+meta {
+  name: GET /bot-messages
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/bot-messages
+  body: none
+  auth: inherit
+}
+
+params:query {
+  ~guildId: 
+  ~channelId: 
+  ~before: 
+}
+
+docs {
+  Consulter — `GET /api/bot-messages`
+
+  Permission requise : `botmessages.manage`
+
+  Paramètres de requête :
+  - `guildId` (string) — obligatoire
+  - `channelId` (string)
+  - `before` (string)
+}

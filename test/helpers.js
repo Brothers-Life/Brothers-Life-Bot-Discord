@@ -580,6 +580,33 @@ export function createFakeExecutor() {
 			}
 			return { categoryId: '889999999999999999', channels: out, createdCount };
 		},
+		// Roles to claim
+		rolePanels: [],
+		async publishRolePanel(channelId, messageId, panel) {
+			if (this.failOn.has(channelId)) throw new Error('Missing Access');
+			this.rolePanels.push({ channelId, messageId, panel });
+			return messageId ?? String(861000000000000000n + BigInt(this.rolePanels.length));
+		},
+		roleClaimMessages: [],
+		async upsertRoleClaimMessage(channelId, messageId, view, options = {}) {
+			this.roleClaimMessages.push({ channelId, messageId, view, options });
+			return messageId ?? String(862000000000000000n + BigInt(this.roleClaimMessages.length));
+		},
+		// messageId -> what readMessage() gives (or 'not_mine')
+		botMessages: new Map(),
+		botMessageEdits: [],
+		async getBotMessage(guildId, channelId, messageId) {
+			const message = this.botMessages.get(messageId);
+			if (!message || message === 'not_mine') return { message: null, reason: message ?? 'missing' };
+			return { message: structuredClone(message) };
+		},
+		async editBotMessage(guildId, channelId, messageId, payload) {
+			this.botMessageEdits.push({ messageId, payload });
+			this.botMessages.get(messageId).payload = payload;
+		},
+		async listBotMessages(guildId, options) {
+			return { items: [], next: null, channels: 0, unread: 0, options };
+		},
 		absenceMessages: [],
 		async upsertAbsenceMessage(channelId, messageId, view, options = {}) {
 			if (this.failOn.has(channelId)) throw new Error('Missing Access');

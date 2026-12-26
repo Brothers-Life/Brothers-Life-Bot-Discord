@@ -1,0 +1,21 @@
+meta {
+  name: POST /role-claims/panels/:id/repost
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/role-claims/panels/:id/repost
+  body: none
+  auth: inherit
+}
+
+params:path {
+  id: 
+}
+
+docs {
+  Créer / agir — `POST /api/role-claims/panels/:id/repost`
+
+  Permission requise : `roleclaims.manage`
+}

@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { createFileRoute } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Rocket, Save, Send } from 'lucide-react'
+import { Plus, Rocket, Save, Send, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import type { CardDesign, Guild, MessagePayload, OnboardingConfig, OnboardingPayload, OnboardingSection } from '@/lib/types'
@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
 import { MarkdownTextarea } from '@/components/app/markdown-toolbar'
 import { EmojiField } from '@/components/app/emoji-picker'
 import { VariableButton } from '@/components/app/variable-picker'
@@ -120,6 +121,8 @@ function Editor({ guildId, data }: { guildId: string; data: OnboardingPayload })
 
   const set = <K extends keyof OnboardingConfig>(key: K, value: Partial<OnboardingConfig[K]>) => setConfig((c) => ({ ...c, [key]: { ...c[key], ...value } }))
 
+  const setReply = (patch: Partial<OnboardingConfig['welcome']['reply']>) => set('welcome', { reply: { ...config.welcome.reply, ...patch } })
+
   return (
     <div className='grid gap-4'>
       <Tabs defaultValue='welcome'>
@@ -143,6 +146,39 @@ function Editor({ guildId, data }: { guildId: string; data: OnboardingPayload })
             title='Message de bienvenue' kind='welcome' section={config.welcome} channels={data.channels} fonts={data.fonts} disabled={!manage}
             onChange={(value) => set('welcome', value)} renderPreview={renderPreview} onTest={() => test.mutate('welcome')} testing={test.isPending} dirty={dirty}
           />
+          {config.welcome.enabled && (
+            <Section title='Textes au hasard' description='À chaque arrivée, le bot tire un de ces textes ou celui du message ci-dessus, jamais deux fois le même de suite. L’embed et la carte ne changent pas.'>
+              <div className='p-4'><TextList idPrefix='wvar' label='Texte de bienvenue' value={config.welcome.variants} disabled={!manage} placeholder='Hé {user}, content de te voir !' onChange={(variants) => set('welcome', { variants })} /></div>
+            </Section>
+          )}
+          <Section title='Répondre aux « bienvenue »' description='Quand quelqu’un souhaite la bienvenue dans un salon choisi, le bot lui répond avec un texte au hasard.' actions={<Switch checked={config.welcome.reply.enabled} disabled={!manage} onCheckedChange={(v) => setReply({ enabled: v })} aria-label='Activer la réponse aux bienvenue' />}>
+            {config.welcome.reply.enabled && (
+              <div className='grid gap-4 p-4'>
+                <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
+                  <div className='grid content-start gap-1.5'>
+                    <Label>Salons</Label>
+                    <RolesPicker roles={data.channels.map((c) => ({ id: c.id, name: c.name, color: '#000000', position: 0 }))} value={config.welcome.reply.channelIds} disabled={!manage} onChange={(channelIds) => setReply({ channelIds })} label='Salons où répondre' prefix='#' placeholder='Choisir un salon' />
+                  </div>
+                  <div className='grid content-start gap-1.5'>
+                    <Label htmlFor='wr-wait'>Attente entre deux réponses (secondes)</Label>
+                    <Input id='wr-wait' type='number' min={5} max={3600} className='w-32' value={config.welcome.reply.cooldownSeconds} disabled={!manage} onChange={(e) => setReply({ cooldownSeconds: Number(e.target.value) || 5 })} />
+                  </div>
+                </div>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='wr-words'>Mots déclencheurs, séparés par des virgules</Label>
+                  <Input id='wr-words' defaultValue={config.welcome.reply.words.join(', ')} disabled={!manage} onChange={(e) => setReply({ words: e.target.value.split(',').map((w) => w.trim()).filter(Boolean) })} />
+                </div>
+                <div className='grid gap-1.5'>
+                  <Label>Réponses</Label>
+                  <TextList idPrefix='wrep' label='Réponse' value={config.welcome.reply.texts} disabled={!manage} placeholder='Oui, bienvenue parmi nous !' onChange={(texts) => setReply({ texts })} />
+                </div>
+                <label className='flex items-center gap-2 text-sm'>
+                  <Checkbox checked={config.welcome.reply.includeBots} disabled={!manage} onCheckedChange={(v) => setReply({ includeBots: v === true })} />
+                  Répondre aussi aux messages de bienvenue des autres bots
+                </label>
+              </div>
+            )}
+          </Section>
           <Section title='Message privé de bienvenue' actions={<Switch checked={config.welcome.dm.enabled} disabled={!manage} onCheckedChange={(v) => set('welcome', { dm: { ...config.welcome.dm, enabled: v } })} aria-label='Activer le message privé' />}>
             {config.welcome.dm.enabled && (
               <div className='p-4'>
@@ -281,6 +317,27 @@ function Editor({ guildId, data }: { guildId: string; data: OnboardingPayload })
 
 function Dot() {
   return <span aria-label='activé' className='ms-1 inline-block size-1.5 rounded-full bg-success' />
+}
+
+// Texts drawn at random by the bot
+function TextList({ value, onChange, disabled, idPrefix, label, placeholder }: { value: string[]; onChange: (v: string[]) => void; disabled: boolean; idPrefix: string; label: string; placeholder: string }) {
+  const box = useRef<HTMLDivElement>(null)
+  return (
+    <div ref={box} className='grid gap-3'>
+      {value.map((text, i) => (
+        <div key={i} className='flex items-start gap-2'>
+          <Textarea id={`${idPrefix}-${i}`} aria-label={`${label} ${i + 1}`} rows={2} maxLength={2000} value={text} disabled={disabled} placeholder={placeholder} onChange={(e) => onChange(value.map((x, k) => (k === i ? e.target.value : x)))} />
+          {!disabled && <Button size='icon' variant='danger-ghost' aria-label={`Retirer : ${label} ${i + 1}`} onClick={() => onChange(value.filter((_, k) => k !== i))}><X /></Button>}
+        </div>
+      ))}
+      {!disabled && (
+        <div className='flex flex-wrap items-center gap-2'>
+          {value.length < 50 && <Button size='sm' variant='outline' onClick={() => onChange([...value, ''])}><Plus /> Ajouter un texte</Button>}
+          {value.length > 0 && <VariableButton container={box} extra={WELCOME_VARIABLES} disabled={disabled} />}
+        </div>
+      )}
+    </div>
+  )
 }
 
 function PayloadEditor({ payload, onChange, disabled, idPrefix, withPreview = false }: {

@@ -13,6 +13,7 @@ export const MESSAGES_SEE_ALSO: SeeAlsoLink[] = [
   { to: '/announcements', label: 'Annonces', hint: 'message unique, programmable, avec pings' },
   { to: '/embeds', label: 'Créateur d’embeds', hint: 'message durable avec boutons, modifiable' },
   { to: '/messages', label: 'Messages dynamiques', hint: 'contenu mis à jour automatiquement' },
+  { to: '/bot-messages', label: 'Messages du bot', hint: 'modifier un message déjà envoyé' },
   { to: '/changelog', label: 'Changelog', hint: 'notes de mise à jour' },
 ]
 

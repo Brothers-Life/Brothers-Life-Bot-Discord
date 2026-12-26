@@ -1,0 +1,21 @@
+meta {
+  name: DELETE /role-claims/panels/:id
+  type: http
+  seq: 4
+}
+
+delete {
+  url: {{baseUrl}}/api/role-claims/panels/:id
+  body: none
+  auth: inherit
+}
+
+params:path {
+  id: 
+}
+
+docs {
+  Supprimer — `DELETE /api/role-claims/panels/:id`
+
+  Permission requise : `roleclaims.manage`
+}

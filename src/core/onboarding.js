@@ -10,6 +10,33 @@ definePermission('onboarding.manage', { label: 'Configurer l’accueil, les boos
 
 const SNOWFLAKE = /^\d{17,20}$/;
 export const KINDS = ['welcome', 'leave', 'boost'];
+// Someone wishing a welcome in a channel: these words start the answer of the bot
+const WELCOME_WORDS = ['bienvenue', 'bienvenu', 'bvn', 'welcome'];
+const REPLY_TEXTS = ['Oui, bienvenue parmi nous ! 🎉', 'Bienvenue à bord ! 👋', 'Installe-toi, fais comme chez toi ! 🧡'];
+const plain = text => String(text ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+
+const texts = (value, max, label) => (Array.isArray(value) ? value : []).map(v => String(v ?? '').trim()).filter(Boolean).slice(0, max).map((text) => {
+	if (text.length > 2000) throw new ValidationError(`${label} : 2000 caractères maximum par message.`);
+	return text;
+});
+
+function normalizeReply(input = {}) {
+	const reply = {
+		enabled: Boolean(input.enabled),
+		channelIds: ids(input.channelIds),
+		words: [...new Set((Array.isArray(input.words) ? input.words : WELCOME_WORDS).map(w => String(w ?? '').trim().slice(0, 40)).filter(w => /[\p{L}\p{N}]/u.test(w)))].slice(0, 20),
+		texts: texts(input.texts ?? REPLY_TEXTS, 50, 'Réponse à la bienvenue'),
+		cooldownSeconds: Number.isInteger(input.cooldownSeconds) ? Math.min(Math.max(input.cooldownSeconds, 5), 3600) : 30,
+		includeBots: Boolean(input.includeBots),
+	};
+	if (reply.enabled) {
+		if (!reply.channelIds.length) throw new ValidationError('Réponse à la bienvenue : choisis au moins un salon.');
+		if (!reply.words.length) throw new ValidationError('Réponse à la bienvenue : ajoute au moins un mot déclencheur.');
+		if (!reply.texts.length) throw new ValidationError('Réponse à la bienvenue : écris au moins une réponse.');
+	}
+	return reply;
+}
+
 const ids = value => (Array.isArray(value) ? value : []).filter(v => SNOWFLAKE.test(v)).slice(0, 25);
 
 const DEFAULT_MESSAGES = {
@@ -63,6 +90,9 @@ export function normalizeOnboarding(input = {}) {
 	const out = {
 		welcome: section('welcome', {
 			includeBots: Boolean(input.welcome?.includeBots),
+			// Other texts, one drawn at random for each arrival (the main one takes part too)
+			variants: texts(input.welcome?.variants, 50, 'Message de bienvenue'),
+			reply: normalizeReply(input.welcome?.reply),
 			dm: { enabled: Boolean(welcomeDm.enabled), payload: message(welcomeDm.payload, DEFAULT_MESSAGES.dm) },
 		}),
 		leave: section('leave'),
@@ -113,7 +143,7 @@ export function fillPayload(payload, vars) {
 }
 
 // Welcome, leave and boost messages (with an image card), automatic roles and rules to accept
-export function createOnboarding({ db, network, audit, executor, uploads, logger = console, now = Date.now, fetchImpl = fetch, variables = createVariables({ executor, logger, now }) }) {
+export function createOnboarding({ db, network, audit, executor, uploads, logger = console, now = Date.now, fetchImpl = fetch, variables = createVariables({ executor, logger, now }), random = Math.random }) {
 	const q = {
 		get: db.prepare('SELECT * FROM onboarding_config WHERE guild_id = ?'),
 		lock: db.prepare('SELECT * FROM onboarding_config WHERE guild_id = ? FOR UPDATE'),
@@ -173,10 +203,22 @@ export function createOnboarding({ db, network, audit, executor, uploads, logger
 		return { name: `${kind}.png`, buffer: png };
 	}
 
+	// One of the texts, never the same twice in a row
+	const lastDrawn = new Map();
+	function draw(key, list) {
+		const choices = list.length > 1 ? list.filter(text => text !== lastDrawn.get(key)) : list;
+		const text = choices[Math.floor(random() * choices.length)];
+		lastDrawn.set(key, text);
+		return text;
+	}
+	// channelId -> last answer to a welcome
+	const answered = new Map();
+
 	// Sends the message of a section (welcome, leave, boost) with its card if enabled
 	async function sendSection(guildId, kind, section, member, extra = {}) {
 		const vars = await varsFor(guildId, member, extra, section);
-		const payload = fillPayload(section.payload, vars);
+		const content = section.variants?.length ? draw(`${kind}:${guildId}`, [section.payload.content, ...section.variants].filter(Boolean)) : section.payload.content;
+		const payload = fillPayload({ ...section.payload, content }, vars);
 		const files = [];
 		if (section.card?.enabled) {
 			const file = await cardFile(section.card.design, vars, kind).catch((error) => {
@@ -261,6 +303,24 @@ export function createOnboarding({ db, network, audit, executor, uploads, logger
 				const vars = await varsFor(guildId, member, { inviterId }, config.welcome.dm.payload);
 				await executor.sendDMPayload(member.id, fillPayload(config.welcome.dm.payload, vars)).catch(() => null);
 			}
+		},
+
+		// Someone writes "bienvenue" in a chosen channel: the bot joins in, with a wait between two answers.
+		// The words must stand alone ("bienvenue !", not "bienvenues")
+		async onMessage({ guildId, channelId, messageId, content, author, isReply = false }) {
+			if (!await active(guildId)) return false;
+			const { reply } = (await configOf(guildId)).welcome;
+			if (!reply.enabled || !reply.channelIds.includes(channelId)) return false;
+			// A bot answering us would go on forever
+			if (author.bot && (!reply.includeBots || isReply)) return false;
+			const text = ` ${plain(content).replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
+			if (!reply.words.some(word => text.includes(` ${plain(word).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `))) return false;
+			if (now() - (answered.get(channelId) ?? -Infinity) < reply.cooldownSeconds * 1000) return false;
+			answered.set(channelId, now());
+			const answer = draw(`reply:${channelId}`, reply.texts);
+			const vars = await varsFor(guildId, author, {}, answer);
+			await executor.sendMessage(channelId, { payload: { content: fillVars(answer, vars), embed: { enabled: false } }, files: [], replyTo: messageId });
+			return true;
 		},
 
 		async memberLeft(guildId, member) {

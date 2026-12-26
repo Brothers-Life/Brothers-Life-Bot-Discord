@@ -76,6 +76,20 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 - `tick()` chaque minute : début et fin des concours (annonce + notification `invite_contest`, lot remis à la main), gagnants du mois le 1er, départs manqués rattrapés une fois par heure seulement si la liste des membres est complète (≥ 95 % de `memberCount`).
 - Permissions `invites.view` / `.manage` ; audit `referrals.*` (la catégorie de log `invites` est déjà celle des invitations Discord créées/supprimées).
 
+### Rôles à réclamer (`src/core/roleClaims.js`, page `/role-claims`, composant `rr:`)
+- Panneaux par serveur (`role_panels`, 25 max, migration 024) : menu ou boutons, 25 rôles max, chacun `free` (donné tout de suite) ou `review` (questions, puis Accepter / Refuser dans un salon staff ou dans le panel). Durée par `moderation.giveRole` (rôles temporaires), rôles requis ou bloqués, maximum par membre (1 = remplace), attente après refus.
+- Rôles dangereux, liés à un rang ou au-dessus du bot : toujours refusés, même au propriétaire. Une demande est décidée une seule fois, jamais par son auteur ; les `reviewerRoleIds` ne comptent que sur le serveur du salon des demandes.
+- `prepare` passe avant toute réponse Discord : une modale ne peut plus s’ouvrir après un `defer`.
+
+### Messages du bot (`src/core/botMessages.js`, `src/bot/messageEditor.js`, page `/bot-messages`)
+- N’importe quel message du bot, par son lien ou en parcourant les salons (100 derniers messages de chaque salon hors salons de logs, plus loin salon par salon). Permission `botmessages.manage`. Version d’avant gardée (`bot_message_edits`, 10 par message, migration 025).
+- Les boutons et menus gardent leur `customId` ; une image jointe repart en `attachment://` (sinon elle s’affiche en double) ; aucun ping à la modification.
+- `OWNERS` : les modules qui réécrivent leurs messages, signalés dans le panel. Un nouveau module qui garde un id de message s’y ajoute.
+
+### Accueil : textes au hasard et réponse aux « bienvenue » (`src/core/onboarding.js`)
+- `welcome.variants` : textes tirés au hasard à chaque arrivée avec celui du message, jamais deux fois de suite le même.
+- `welcome.reply` : quelqu’un écrit un des mots choisis dans un salon choisi, le bot lui répond (`welcomeReply.js`, attente par salon ; un bot qui répond à un message est ignoré pour ne pas tourner en boucle).
+
 ### Mises à jour sans coupure (`src/bot.js`, `src/app/leader.js`, `src/bot/gate.js`)
 - Pendant une mise à jour, deux bots sont connectés à Discord ; seul celui qui tient le verrou PostgreSQL `brl_bot_leader` agit. L’autre met les événements en attente (`gate`), ouvre `PORT` quand il est prêt (c’est ce qui dit à webgune d’arrêter l’ancien), puis prend la main. L’ancien laisse dans `settings` `bot.handover` les événements déjà traités et la musique en cours ; le nouveau traite le reste une seule fois.
 - **Mode shard de webgune** (`brl-bot`) : sert à avoir plusieurs exemplaires dont un seul actif, pas à répartir les serveurs. `createBot` efface `SHARDS` / `SHARD_COUNT`, que discord.js lirait tout seul (le 2026-12-25, chaque exemplaire ne voyait qu’un quart des serveurs et notait les autres « partis »). Un départ est confirmé auprès de Discord avant `markLeft`.
@@ -143,6 +157,7 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 - Jointures : `users.discord = 'discord:<id>'`, `players.userId = users.userid`, `admindash_sanctions.target_dbid = users.userid`, `bl_mc_sessions.user_id = users.userid`, `xt_prison.identifier = citizenid`, identifiants téléphone = citizenid, staff `admindash_staff_sessions.license` = `license:…` (comparer sans préfixe), `management_groups.grades` JSON `{ "0": { name, payment } }`.
 - Page panel `/fivem-players` (« Données FiveM ») : joueurs + fiche complète, **Statistiques** croisées (`fivem/insights.js` : fréquentation, rétention, jeu × activité Discord du bot, couverture staff, justice, économie/Gini, cryptos), activité, métiers et gangs, véhicules, justice, carte, staff, économie, **Rôles Discord** (`fivemRoles.js` : liaisons métier/gang/rôle staff → rôle Discord, check des écarts + correction), **logs du jeu** (26 sources unifiées, `fivem/logSources.js`).
 - Le rôle staff en jeu = dernier rôle vu en session du menu admin (pas de table d'attribution, c'est dans l'ACE du serveur).
+- Rôles Discord : une liaison peut viser tous les métiers ou tous les gangs (`name: '*'`, exceptions `except`) et seulement les patrons ou chefs (`boss`, d’après `isboss` du grade, sinon du personnage). Synchro toutes les 5 min.
 - Bot : `/joueur` (fiche éphémère + boutons `fd:`).
 - Permissions : `fivemdata.view`, `.economy`, `.inventory`, `.logs`, `.roles`, `.manage`.
 
