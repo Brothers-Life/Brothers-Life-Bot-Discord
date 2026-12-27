@@ -78,7 +78,10 @@ async function setup() {
 	const { core, executor } = ctx;
 	executor.channels.set(CHANNEL, { guildId: MAIN, name: 'streams' });
 	executor.memberRoles.set(`${MAIN}:${STREAMER}`, []);
-	const streams = createStreams({ db: core.db, network: core.network, audit: core.audit, executor, settings: core.settings, logs: core.logs, fetchImpl, logger: { warn: () => undefined }, now: () => clock, notify: async n => world.told.push(n), publicUrl: 'https://panel.test' });
+	const streams = createStreams({ db: core.db, network: core.network, audit: core.audit, executor, settings: core.settings, logs: core.logs, fetchImpl, logger: { warn: () => undefined }, now: () => clock, notify: async n => world.told.push(n), inGame: async (ids) => {
+		if (world.gameDown) throw new Error('down');
+		return ids.filter(id => (world.inGame ?? []).includes(id));
+	}, publicUrl: 'https://panel.test' });
 	return { ...ctx, streams, world, advance: (ms) => { clock += ms; } };
 }
 
@@ -628,4 +631,67 @@ test('euler: one alert per account, a signed webhook announces, the end closes, 
 	assert.deepEqual(world.euler.alerts.map(a => a.alert_creator_username), ['someone_else', 'filtre']);
 	await streams.setCredentials(owner, { eulerKey: null });
 	assert.deepEqual(world.euler.alerts.map(a => a.alert_creator_username), ['someone_else']);
+});
+
+test('euler: without a title, a live under a word filter is announced once its streamer is in game', async () => {
+	const { streams, owner, executor, world, advance } = await setup();
+	world.euler = { key: 'good', alerts: [], calls: [] };
+	const config = { requireWords: ['#brotherslife'] };
+	const sub = await streams.save(owner, { platform: 'tiktok', channel: 'streameur', targets: [target], config });
+	await streams.setCredentials(owner, { eulerKey: 'good' });
+	const hook = (label) => {
+		const body = JSON.stringify({ newStateLabel: label, data: { unique_id: 'streameur', user: { nickname: 'Le Streameur' } } });
+		return streams.eulerHook('streameur', body, signed(body));
+	};
+	const last = async () => (await streams.signals())[0].result;
+	await hook('online');
+	assert.equal(await last(), 'untitled', 'nobody to look for in game');
+	assert.equal((await streams.euler()).accounts[0].needsMember, true);
+	await streams.save(owner, { id: sub.id, config: { ...config, liveRole: { userId: STREAMER, roleByGuild: {} } } });
+	assert.equal((await streams.euler()).accounts[0].needsMember, false);
+
+	// Live about something else: never in game, nothing is sent, and the end forgets it
+	await hook('online');
+	assert.equal(await last(), 'waiting');
+	await streams.tick();
+	await hook('offline');
+	world.inGame = [STREAMER];
+	await streams.tick();
+	assert.equal(executor.announcements.length, 0);
+
+	// Joins the server after the start of the live; an unreadable game base only delays it
+	world.inGame = [];
+	await hook('online');
+	world.gameDown = true;
+	await streams.tick();
+	assert.equal(executor.announcements.length, 0);
+	world.gameDown = false;
+	world.inGame = [STREAMER];
+	await streams.tick();
+	await streams.tick();
+	assert.equal(executor.announcements.length, 1);
+	assert.match(executor.announcements[0].payload.content, /Le Streameur/);
+	assert.equal(await last(), 'announced');
+	// Leaving the game does not close it, the end of the live does
+	world.inGame = [];
+	await streams.tick();
+	assert.equal((await streams.get(sub.id)).state.live, true);
+	await hook('offline');
+	assert.equal((await streams.get(sub.id)).state.live, false);
+
+	// Already in game when the live starts
+	advance(3_600_000);
+	world.inGame = [STREAMER];
+	await hook('online');
+	assert.equal(executor.announcements.length, 2);
+	await hook('offline');
+
+	// A wait whose end was missed does not last for ever
+	advance(3_600_000);
+	world.inGame = [];
+	await hook('online');
+	advance(13 * 3_600_000);
+	world.inGame = [STREAMER];
+	await streams.tick();
+	assert.equal(executor.announcements.length, 2);
 });

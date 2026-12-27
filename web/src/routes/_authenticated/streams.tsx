@@ -49,8 +49,8 @@ type Subscription = {
   id: number; platform: Platform; channel: string; displayName: string; targets: AnnouncementTarget[]; payloads: Payloads; config: Config; enabled: boolean
   state: { live: boolean; title: string | null; game: string | null; peakViewers: number; startedAt: number | null; lastVideoAt: number | null; checkedAt: number | null; error: string | null; data: { manual?: boolean } }
 }
-type Signal = { at: number; text: string | null; result: 'announced' | 'already' | 'filtered' | 'unknown' | 'failed' | 'other' | 'untitled' | 'ended' | 'offline' | 'test'; channel: string | null }
-type Euler = { hasKey: boolean; max: number | null; error: string | null; syncedAt: number | null; accounts: { channel: string; active: boolean; lastLiveAt: number | null }[] }
+type Signal = { at: number; text: string | null; result: 'announced' | 'already' | 'filtered' | 'unknown' | 'failed' | 'other' | 'untitled' | 'ended' | 'offline' | 'waiting' | 'test'; channel: string | null }
+type Euler = { hasKey: boolean; max: number | null; error: string | null; syncedAt: number | null; accounts: { channel: string; active: boolean; lastLiveAt: number | null; needsMember: boolean }[] }
 type History = { id: number; subscriptionId: number; displayName: string; platform: Platform; kind: 'live' | 'video' | 'short' | 'end' | 'test'; title: string | null; url: string | null; channels: number; at: number }
 type Credentials = { twitch: { clientId: string; hasSecret: boolean }; kick: { clientId: string; hasSecret: boolean }; youtube: { hasApiKey: boolean } }
 type Data = { subscriptions: Subscription[]; history: History[]; credentials: Credentials; defaults: Record<Platform, Payloads>; guilds: AnnouncementTargetsPayload; signals: Signal[]; signalUrl: string; euler: Euler }
@@ -214,7 +214,8 @@ const SIGNAL: Record<Signal['result'], { label: string; tone: 'success' | 'warni
   unknown: { label: 'Aucun compte reconnu', tone: 'warning' },
   failed: { label: 'Envoi refusé par Discord', tone: 'danger' },
   other: { label: 'Pas une annonce de live', tone: 'neutral' },
-  untitled: { label: 'Titre inconnu, filtre de mots actif', tone: 'warning' },
+  untitled: { label: 'Titre inconnu, membre Discord à choisir', tone: 'warning' },
+  waiting: { label: 'En live, pas encore en jeu', tone: 'neutral' },
   ended: { label: 'Fin de live', tone: 'neutral' },
   offline: { label: 'Pas en live', tone: 'neutral' },
   test: { label: 'Test bien reçu', tone: 'success' },
@@ -260,6 +261,7 @@ function EulerSetup({ euler }: { euler: Euler }) {
             <li key={a.channel} className='flex flex-wrap items-center gap-2 px-3 py-2'>
               <span className='min-w-0 flex-1 truncate'>@{a.channel}</span>
               {a.lastLiveAt && <span className='text-xs text-muted-foreground'>dernier live {ago(a.lastLiveAt)}</span>}
+              {a.needsMember && <Pill tone='warning'>Membre Discord à choisir</Pill>}
               {a.active ? <Button size='sm' variant='outline' disabled={test.isPending} onClick={() => test.mutate(a.channel)}><FlaskConical /> Tester</Button> : <Pill tone='warning'>En attente</Pill>}
             </li>
           ))}
@@ -310,7 +312,7 @@ function TiktokRelay({ signals, url, euler }: { signals: Signal[]; url: string; 
               ))}
             </ul>
           )}
-          <p className='text-xs text-muted-foreground'>« Aucun compte reconnu » : recopie le nom vu dans la notification dans la fiche de la chaîne. « Bloqué par le filtre » : le titre ne contient pas le mot demandé (par exemple #brotherslife). « Titre inconnu » : le titre n’a pas été donné ; coche « Annoncer même sans connaître le titre » dans la fiche de la chaîne pour l’annoncer quand même.</p>
+          <p className='text-xs text-muted-foreground'>« Aucun compte reconnu » : recopie le nom vu dans la notification dans la fiche de la chaîne. « Bloqué par le filtre » : le titre ne contient pas le mot demandé (par exemple #brotherslife). « Membre Discord à choisir » : le titre n’a pas été donné, et le bot ne sait pas qui regarder en jeu ; choisis le membre dans la fiche de la chaîne. « Pas encore en jeu » : l’annonce partira dès que le streamer sera connecté au serveur FiveM.</p>
         </div>
       </div>
     </Section>
@@ -489,6 +491,13 @@ function SubscriptionDialog({ initial, guilds, defaults, onClose }: { initial: P
               </div>
             </div>
             {platform === 'tiktok' && (
+              <div className='grid gap-1.5'>
+                <Label>Membre Discord du streamer</Label>
+                <UserPicker value={config.liveRole.userId ?? ''} onChange={(id) => set({ liveRole: { ...config.liveRole, userId: id || null } })} />
+                <p className='text-xs text-muted-foreground'>TikTok ne donne presque jamais le titre du live. Avec un filtre de mots, le bot annonce alors le live dès que ce membre est connecté au serveur FiveM.</p>
+              </div>
+            )}
+            {platform === 'tiktok' && (
               <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-3'>
                 <div className='grid content-start gap-1.5 sm:col-span-2'>
                   <Label htmlFor='st-signal'>Nom dans la notification TikTok</Label>
@@ -501,7 +510,7 @@ function SubscriptionDialog({ initial, guilds, defaults, onClose }: { initial: P
               </div>
             )}
             <div className='flex flex-wrap gap-6'>
-              {platform === 'tiktok' && <label className='flex items-center gap-2 text-sm'><Switch checked={config.untitled} onCheckedChange={(v) => set({ untitled: v })} /> Annoncer même sans connaître le titre (avec un filtre de mots)</label>}
+              {platform === 'tiktok' && <label className='flex items-center gap-2 text-sm'><Switch checked={config.untitled} onCheckedChange={(v) => set({ untitled: v })} /> Annoncer tous ses lives si le titre est inconnu, même hors du serveur</label>}
               <label className='flex items-center gap-2 text-sm'><Switch checked={config.lives} onCheckedChange={(v) => set({ lives: v })} /> Annoncer les lives</label>
               {youtube && <label className='flex items-center gap-2 text-sm'><Switch checked={config.videos} onCheckedChange={(v) => set({ videos: v })} /> Nouvelles vidéos</label>}
               {clips && <label className='flex items-center gap-2 text-sm'><Switch checked={config.shorts} onCheckedChange={(v) => set({ shorts: v })} /> {youtube ? 'Shorts' : 'Clips'}</label>}
@@ -548,11 +557,13 @@ function SubscriptionDialog({ initial, guilds, defaults, onClose }: { initial: P
             </TabsContent>
           )}
           <TabsContent value='role' className='mt-4 grid gap-4'>
-            <p className='text-sm text-muted-foreground'>Pendant ses lives, le membre Discord qui possède la chaîne reçoit un rôle, retiré à la fin.{platform === 'tiktok' ? ' C’est aussi ce membre qui peut annoncer cette chaîne avec /live.' : ''}</p>
-            <div className='grid gap-1.5 sm:max-w-sm'>
-              <Label>Membre Discord du streamer</Label>
-              <UserPicker value={config.liveRole.userId ?? ''} onChange={(id) => set({ liveRole: { ...config.liveRole, userId: id || null } })} />
-            </div>
+            <p className='text-sm text-muted-foreground'>Pendant ses lives, le membre Discord qui possède la chaîne reçoit un rôle, retiré à la fin.{platform === 'tiktok' ? ' Ce membre se choisit dans l’onglet Chaîne ; il peut aussi annoncer ses lives avec /live.' : ''}</p>
+            {platform !== 'tiktok' && (
+              <div className='grid gap-1.5 sm:max-w-sm'>
+                <Label>Membre Discord du streamer</Label>
+                <UserPicker value={config.liveRole.userId ?? ''} onChange={(id) => set({ liveRole: { ...config.liveRole, userId: id || null } })} />
+              </div>
+            )}
             <div className='grid grid-cols-[minmax(0,1fr)] gap-3 sm:grid-cols-2'>
               {guilds.map((g) => (
                 <div key={g.id} className='grid min-w-0 gap-1'>

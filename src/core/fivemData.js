@@ -352,6 +352,15 @@ export function createFivemData({ db, mirror, audit, logger = console, now = Dat
 			return row?.userid ?? null;
 		},
 
+		// Those of these Discord accounts that are on the game server right now
+		async onlineByDiscord(discordIds) {
+			const ids = [...new Set(discordIds.map(String).filter(id => SNOWFLAKE.test(id)))];
+			if (!ids.length || !(await enabled()) || !(await has('bl_mc_sessions'))) return [];
+			const rows = await query(`SELECT DISTINCT u.discord FROM fivem.users u JOIN fivem.bl_mc_sessions s ON s.user_id = u.userid
+				WHERE u.discord = ANY(?) AND ${onlineSession('s')}`, [ids.map(id => `discord:${id}`)]);
+			return rows.map(r => String(r.discord).replace(/^discord:/, ''));
+		},
+
 		// Seconds played on the server by each of these Discord accounts: { discordId: seconds } (absent = never played)
 		async playSecondsByDiscord(discordIds) {
 			const ids = [...new Set(discordIds.map(String).filter(id => SNOWFLAKE.test(id)))];

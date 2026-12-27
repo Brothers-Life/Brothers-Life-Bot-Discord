@@ -37,6 +37,8 @@ const EULER_EVERY = 5 * 60_000;
 const EULER_TEST = 60_000;
 // Euler tells the end by itself: this only closes a live whose end was missed
 const EULER_HOURS = 24;
+// A streamer live but not on the game server yet: announced if they join within this time
+const WAIT_FOR_GAME = 12 * 3_600_000;
 const COLORS = { twitch: '#9146ff', youtube: '#ff0000', kick: '#53fc18', tiktok: '#ff0050' };
 export const PLATFORMS = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok' };
 // What each platform can announce. `clip` = Twitch clips and YouTube Shorts
@@ -196,7 +198,7 @@ function durationText(ms) {
 	return h ? `${h} h ${String(minutes % 60).padStart(2, '0')}` : `${minutes} min`;
 }
 
-export function createStreams({ db, network, audit, executor, settings, logs, variables = null, notify: tell = null, publicUrl = '', fetchImpl = fetch, logger = console, now = Date.now }) {
+export function createStreams({ db, network, audit, executor, settings, logs, variables = null, notify: tell = null, inGame = async () => [], publicUrl = '', fetchImpl = fetch, logger = console, now = Date.now }) {
 	logs.registerCategory('stream', 'Notifications de streams et vidéos');
 	const token = createTokenCache({ fetchImpl, now });
 	const twitchAccounts = new Map();
@@ -508,6 +510,31 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 		return (await Promise.all((await q.all.all()).map(toSubscription))).filter(s => s.platform === 'tiktok' && s.enabled && s.config.lives);
 	}
 
+	const isInGame = async s => (await inGame([s.config.liveRole.userId]).catch((error) => {
+		logger.warn('In game check failed:', error.message);
+		return [];
+	})).includes(s.config.liveRole.userId);
+
+	// Live without a known title while words are required: being on the game server tells that it is about it.
+	// Not there yet: looked at again every minute, until the live ends
+	async function announceWaiting(subs) {
+		for (const s of subs) {
+			const { waiting } = s.state.data;
+			if (!waiting || s.state.live) continue;
+			if (now() - waiting.at > WAIT_FOR_GAME || !s.config.lives || !s.config.liveRole.userId) {
+				await setState(s.id, { live_data: '{}' });
+				continue;
+			}
+			if (!(await isInGame(s))) continue;
+			try {
+				if (await startManual(s.id, { title: '', by: system, name: waiting.name, viewers: '', thumbnail: waiting.thumbnail, hours: EULER_HOURS })) await remember({ result: 'announced', channel: s.channel });
+			}
+			catch (error) {
+				logger.warn('Waiting live not announced:', error.message);
+			}
+		}
+	}
+
 	const canSignal = actor => actor.can('notifications.manage') || actor.can('notifications.signal');
 
 	// TikTok accounts this person can announce: all of them for the staff, their own for a streamer
@@ -766,6 +793,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			else if (live.ended) {
 				const open = followed.filter(s => s.state.live && s.state.data.manual);
 				for (const s of open) await liveEnded(s);
+				for (const s of followed) if (!s.state.live && s.state.data.waiting) await setState(s.id, { live_data: '{}' });
 				result ??= open.length ? 'ended' : 'offline';
 			}
 			else if (!live.online) {result ??= 'other';}
@@ -777,7 +805,13 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 						// Announced by hand before Euler saw it: its date of last live is this start, not an end
 						if (s.state.live) await setState(s.id, { live_data: JSON.stringify({ ...s.state.data, seenAt: now() }) });
 					}
-					else if (!live.title && s.config.requireWords.length) {step = s.config.untitled ? step : 'untitled';}
+					else if (!live.title && s.config.requireWords.length) {
+						if (!s.config.untitled && !s.config.liveRole.userId) {step = 'untitled';}
+						else if (!s.config.untitled && !(await isInGame(s))) {
+							step = 'waiting';
+							await setState(s.id, { live_data: JSON.stringify({ waiting: { at: now(), name: live.name, thumbnail: live.thumbnail } }) });
+						}
+					}
 					else if (!passesWords(s.config, live.title)) {step = 'filtered';}
 					if (step === 'announced') {
 						try {
@@ -800,7 +834,9 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			const [state, c, subs] = [await eulerState(), await credentials(), await tiktokSubscriptions()];
 			return {
 				hasKey: Boolean(c.eulerKey), max: state.max, error: state.error, syncedAt: state.syncedAt,
-				accounts: [...new Set(subs.map(s => s.channel))].map(channel => ({ channel, active: Boolean(c.eulerKey && state.alerts[channel]), lastLiveAt: state.alerts[channel]?.lastLiveAt ?? null })),
+				accounts: [...new Set(subs.map(s => s.channel))].map(channel => ({ channel, active: Boolean(c.eulerKey && state.alerts[channel]), lastLiveAt: state.alerts[channel]?.lastLiveAt ?? null,
+					// Words are required but the title is rarely given: without the member, nothing tells that the live is about the server
+					needsMember: subs.some(s => s.channel === channel && s.config.requireWords.length && !s.config.untitled && !s.config.liveRole.userId) })),
 			};
 		},
 
@@ -890,6 +926,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			const every = await Promise.all((await q.all.all()).map(toSubscription));
 			for (const s of every) if (s.state.live && s.state.data.manual && now() >= s.state.data.until) await liveEnded(s, { guessed: true });
 			const subs = every.filter(s => s.enabled);
+			await announceWaiting(subs);
 			// Platforms asked during this check -> { ok: at least one answer, error }
 			const outcome = new Map();
 			const saw = (platform, error = null) => outcome.set(platform, { ok: !error || Boolean(outcome.get(platform)?.ok), error });
