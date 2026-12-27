@@ -45,6 +45,18 @@ function euler(world, url, { method = 'GET', headers, body }) {
 	if (path.endsWith('/test')) return json({ code: 200 });
 	return json({}, 404);
 }
+
+// Fake TikLive API: { key, live: { account: answer }, status, calls }
+function tikliveApi(world, url, { headers }) {
+	const t = world.tiklive;
+	if (headers['X-API-Key'] !== t.key) return json({ error: 'invalid_api_key' }, 401);
+	const path = new URL(url).pathname;
+	if (path === '/v1/usage') return json({ requestsToday: 0, requestsLimit: 3000 });
+	t.calls.push(path);
+	if (t.status) return json({ error: t.error }, t.status);
+	const username = path.split('/').at(-1);
+	return json({ username, found: true, isLive: false, title: null, viewerCount: null, hashtags: [], ...t.live[username] });
+}
 const signed = body => createHmac('sha256', 'whsec').update(body).digest('hex');
 
 async function setup() {
@@ -52,6 +64,7 @@ async function setup() {
 	const world = { twitch: [], videos: [], clips: [], tiktok: null, tokenCalls: 0, tiktokCalls: 0, told: [], clipCalls: [], userCalls: 0, vods: [] };
 	const fetchImpl = async (url, options = {}) => {
 		if (url.startsWith('https://api.eulerstream.com/')) return euler(world, url, options);
+		if (url.startsWith('https://api.tiklive.eu/')) return tikliveApi(world, url, options);
 		if (url.startsWith('https://id.twitch.tv/')) {
 			world.tokenCalls++;
 			return json({ access_token: 'tok', expires_in: 3600 });
@@ -693,5 +706,102 @@ test('euler: without a title, a live under a word filter is announced once its s
 	advance(13 * 3_600_000);
 	world.inGame = [STREAMER];
 	await streams.tick();
+	assert.equal(executor.announcements.length, 2);
+});
+
+test('tiklive: title and hashtags filter the lives, the message follows and closes, requests stay under the daily limit', async () => {
+	const { streams, owner, executor, world, advance } = await setup();
+	world.tiklive = { key: 'good', live: {}, calls: [] };
+	const config = { requireWords: ['#brotherslife'], liveRole: { userId: STREAMER, roleByGuild: {} } };
+	const sub = await streams.save(owner, { platform: 'tiktok', channel: 'streameur', targets: [target], config });
+	const other = await streams.save(owner, { platform: 'tiktok', channel: 'autre', targets: [target], config });
+	await assert.rejects(streams.setCredentials(owner, { tikliveKey: 'bad' }), /refuse la clé/);
+	assert.equal((await streams.tiklive()).hasKey, false);
+	assert.doesNotMatch(JSON.stringify([await streams.setCredentials(owner, { tikliveKey: 'good' }), await streams.tiklive()]), /good/);
+	const state = await streams.tiklive();
+	assert.equal(state.limit, 3000);
+	// 2 accounts, 2400 of the 3000 requests
+	assert.equal(state.every, 72_000);
+	await streams.tick();
+	await streams.tick();
+	assert.equal(world.tiklive.calls.length, 2, 'each account waits for its turn');
+	assert.equal(world.tiktokCalls, 0);
+
+	const live = { isLive: true, roomId: '1', nickname: 'Le Streameur', title: 'Soirée RP', hashtags: ['#BrothersLife'], viewerCount: 12, cover: 'https://img/x.jpg', avatar: 'https://img/a.jpg' };
+	world.tiklive.live = { streameur: live, autre: { ...live, roomId: '2', title: 'Un autre jeu', hashtags: [] } };
+	const next = async () => {
+		advance(80_000);
+		await streams.tick();
+	};
+	await next();
+	assert.equal(executor.announcements.length, 1, 'the other live has not the word');
+	const { embed } = executor.announcements[0].payload;
+	assert.equal(embed.title, 'Soirée RP');
+	assert.equal(embed.imageUrl, 'https://img/x.jpg');
+	await next();
+	assert.equal(executor.announcements.length, 1);
+	assert.equal((await streams.tiklive()).accounts.find(a => a.channel === 'streameur').live, true);
+
+	// An answer that fails is not the end of the live
+	Object.assign(world.tiklive, { status: 502, error: 'upstream_unavailable' });
+	await next();
+	assert.equal((await streams.get(sub.id)).state.live, true);
+	assert.match((await streams.get(sub.id)).state.error, /pas répondu/);
+	// No request left: the service is left alone until the time it gave
+	Object.assign(world.tiklive, { status: 429, error: 'daily_quota_exceeded' });
+	await next();
+	const { length } = world.tiklive.calls;
+	await next();
+	assert.equal(world.tiklive.calls.length, length);
+	assert.match((await streams.tiklive()).error, /gratuites/);
+	world.tiklive.status = null;
+	world.tiklive.live = {};
+	advance(700_000);
+	await streams.tick();
+	assert.equal((await streams.get(sub.id)).state.live, false);
+	assert.equal((await streams.get(other.id)).state.live, false);
+	assert.equal((await streams.get(sub.id)).state.error, null);
+});
+
+test('tiklive: a live without a title waits for the game, one told by hand is followed to its real end', async () => {
+	const { streams, owner, executor, world, advance } = await setup();
+	world.tiklive = { key: 'good', live: { streameur: { isLive: true, roomId: '1' } }, calls: [] };
+	const sub = await streams.save(owner, { platform: 'tiktok', channel: 'streameur', targets: [target], config: { requireWords: ['#brotherslife'], liveRole: { userId: STREAMER, roleByGuild: {} } } });
+	await streams.setCredentials(owner, { tikliveKey: 'good' });
+	const next = async (ms = 80_000) => {
+		advance(ms);
+		await streams.tick();
+	};
+	await next();
+	assert.equal(executor.announcements.length, 0);
+	world.inGame = [STREAMER];
+	await next();
+	assert.equal(executor.announcements.length, 1);
+	world.tiklive.live = {};
+	await next();
+	assert.equal((await streams.get(sub.id)).state.live, false);
+
+	// /live typed just before the live starts: not closed at once, then taken over
+	advance(3_600_000);
+	await streams.goLive(owner, { channel: 'streameur', title: 'Ce soir' });
+	assert.equal(executor.announcements.length, 2);
+	await next();
+	assert.equal((await streams.get(sub.id)).state.live, true);
+	world.tiklive.live = { streameur: { isLive: true, roomId: '2', title: 'Ce soir' } };
+	await next();
+	assert.equal((await streams.get(sub.id)).state.data.manual, undefined);
+	await next(5 * 3_600_000);
+	assert.equal((await streams.get(sub.id)).state.live, true, 'no longer closed after a few hours');
+	assert.equal(executor.announcements.length, 2, 'announced once');
+	world.tiklive.live = {};
+	await next();
+	assert.equal((await streams.get(sub.id)).state.live, false);
+
+	// Euler Stream keeps quiet while TikLive answers
+	world.euler = { key: 'good', alerts: [], calls: [] };
+	await streams.setCredentials(owner, { eulerKey: 'good' });
+	const body = JSON.stringify({ newStateLabel: 'online', data: { unique_id: 'streameur' } });
+	assert.equal(await streams.eulerHook('streameur', body, signed(body)), true);
+	assert.equal((await streams.signals())[0].result, 'covered');
 	assert.equal(executor.announcements.length, 2);
 });

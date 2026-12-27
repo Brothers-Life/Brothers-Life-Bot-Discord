@@ -196,7 +196,7 @@ export async function tiktokLive({ fetchImpl }, username) {
 	const response = await fetchImpl(`https://www.tiktok.com/api-live/user/room/?aid=1988&app_name=tiktok_web&device_platform=web_pc&sourceType=54&uniqueId=${encodeURIComponent(username)}`, { headers: TIKTOK_HEADERS });
 	if (response.status === 429) throw new Error('TikTok limite les requêtes pour le moment : nouvel essai à la prochaine vérification.');
 	// Closed by TikTok around 2026-12-21, for everyone. Lives are then told by a phone relay or by /live (streams.js)
-	if (response.status === 401 || response.status === 403) throw new Error('TikTok ne laisse plus le bot voir les lives : active Euler Stream (gratuit, voir plus bas) ou utilise /live.');
+	if (response.status === 401 || response.status === 403) throw new Error('TikTok ne laisse plus le bot voir les lives : active TikLive (gratuit, voir plus bas) ou utilise /live.');
 	if (!response.ok) throw new Error(`TikTok a répondu HTTP ${response.status}.`);
 	const body = await response.json().catch(() => null);
 	if (body?.message === 'user_not_found') throw new Error('Compte TikTok introuvable.');

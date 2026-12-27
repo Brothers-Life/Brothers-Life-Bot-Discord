@@ -4,6 +4,7 @@ import { normalizePayload, normalizeTargets } from './announcements.js';
 import { fillPayload } from './onboarding.js';
 import { filterWords, passesWords } from './wordFilter.js';
 import { createEulerClient, readWebhook, validSignature } from './eulerAlerts.js';
+import { createTikliveClient } from './tiklive.js';
 import { createTokenCache, kickAvatar, kickLive, tiktokLive, tiktokVideos, twitchClips, twitchLive, twitchUsers, twitchVod, youtubeAvatar, youtubeChannelId, youtubeLive, youtubeVideos } from './streamProviders.js';
 
 definePermission('notifications.view', { label: 'Voir les notifications de streams et vidéos', category: 'Communauté' });
@@ -39,6 +40,13 @@ const EULER_TEST = 60_000;
 const EULER_HOURS = 24;
 // A streamer live but not on the game server yet: announced if they join within this time
 const WAIT_FOR_GAME = 12 * 3_600_000;
+// TikLive API: { limit: requests a day, error, checkedAt }. A fifth of the day's requests is kept aside
+const TIKLIVE_KEY = 'streams.tiklive';
+const TIKLIVE_LIMIT = 2500;
+const TIKLIVE_SHARE = 0.8;
+const DAY = 86_400_000;
+// /live typed a little before the live really starts
+const MANUAL_GRACE = 10 * 60_000;
 const COLORS = { twitch: '#9146ff', youtube: '#ff0000', kick: '#53fc18', tiktok: '#ff0050' };
 export const PLATFORMS = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok' };
 // What each platform can announce. `clip` = Twitch clips and YouTube Shorts
@@ -213,6 +221,8 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 	let eulerSyncAt = 0;
 	let eulerSyncing = null;
 	const eulerTests = new Map();
+	// TikTok account -> { next: next check, freshUntil: its last answer can be trusted, error }
+	const tiklive = new Map();
 
 	const q = {
 		all: db.prepare('SELECT * FROM stream_subscriptions ORDER BY platform, lower(display_name), id'),
@@ -366,7 +376,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 	async function liveStarted(s, live) {
 		let messages = [];
 		let avatar = '';
-		const shown = s.config.lives && (live.manual || passesWords(s.config, filterText(live)));
+		const shown = s.config.lives && (live.manual || live.trusted || passesWords(s.config, filterText(live)));
 		if (shown) {
 			let data;
 			({ messages, data } = await notify(s, 'live', live));
@@ -533,6 +543,58 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 				logger.warn('Waiting live not announced:', error.message);
 			}
 		}
+	}
+
+	const tikliveState = async () => ({ limit: null, error: null, checkedAt: null, ...await settings.get(TIKLIVE_KEY, {}) });
+	const tikliveEvery = (limit, accounts) => Math.max(60_000, Math.ceil(DAY * accounts / ((limit ?? TIKLIVE_LIMIT) * TIKLIVE_SHARE)));
+	const tikliveKnows = channel => (tiklive.get(channel)?.freshUntil ?? 0) > now();
+
+	// Asks TikLive for the accounts whose turn has come -> { account: live or null }
+	async function askTiklive(apiKey, channels) {
+		const answers = new Map();
+		const state = await tikliveState();
+		const every = tikliveEvery(state.limit, channels.length);
+		const due = channels.filter(channel => now() >= (tiklive.get(channel)?.next ?? 0) - 5000);
+		if (!due.length) return answers;
+		const client = createTikliveClient({ fetchImpl, apiKey });
+		let failed = null;
+		for (const channel of due) {
+			try {
+				const { live, limit } = await client.live(channel);
+				if (limit) state.limit = limit;
+				answers.set(channel, live);
+				tiklive.set(channel, { next: now() + every, freshUntil: now() + 3 * every, error: null });
+			}
+			catch (error) {
+				failed = error.message;
+				tiklive.set(channel, { next: now() + every, freshUntil: tiklive.get(channel)?.freshUntil ?? 0, error: error.message });
+				if (![401, 429].includes(error.status)) continue;
+				// The key itself is refused or has no request left: the same for every account
+				const next = now() + Math.min(DAY, Math.max(every, error.status === 429 ? (error.retryAfter ?? 600) * 1000 : 600_000));
+				for (const c of channels) tiklive.set(c, { next, freshUntil: tiklive.get(c)?.freshUntil ?? 0, error: error.message });
+				break;
+			}
+		}
+		await settings.set(TIKLIVE_KEY, { limit: state.limit, error: failed, checkedAt: now() });
+		return answers;
+	}
+
+	async function followTiklive(id, live) {
+		// Read again: a webhook or /live may have changed it during the calls
+		const s = await getOrThrow(id);
+		if (starting.has(id)) return;
+		if (s.state.live && s.state.data.manual) {
+			// Announced by hand or by Euler: followed like any other live from now on
+			if (live) await setState(id, { live_id: live.id, live_data: JSON.stringify({ ...s.state.data, manual: undefined, until: undefined, seenAt: undefined }) });
+			else if (now() - s.state.startedAt > MANUAL_GRACE) await liveEnded(s);
+			return;
+		}
+		if (!live && !s.state.live && s.state.data.waiting) await setState(id, { live_data: '{}' });
+		// Nothing to look for the required words in: being on the game server tells that the live is about it
+		const mute = live && !s.state.live && !live.title && !live.tags.length && s.config.requireWords.length > 0;
+		const trusted = mute && (s.config.untitled || Boolean(s.config.liveRole.userId && await isInGame(s)));
+		if (mute && !trusted) return;
+		await handleLive(s, live && { ...live, trusted, startedAt: s.state.live ? s.state.startedAt : now() });
 	}
 
 	const canSignal = actor => actor.can('notifications.manage') || actor.can('notifications.signal');
@@ -790,8 +852,10 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 				eulerTests.delete(channel);
 				result = 'test';
 			}
+			// TikLive follows this account, and knows the title
+			else if (tikliveKnows(channel)) {result ??= 'covered';}
 			else if (live.ended) {
-				const open = followed.filter(s => s.state.live && s.state.data.manual);
+				const open = followed.filter(s => s.state.live);
 				for (const s of open) await liveEnded(s);
 				for (const s of followed) if (!s.state.live && s.state.data.waiting) await setState(s.id, { live_data: '{}' });
 				result ??= open.length ? 'ended' : 'offline';
@@ -840,6 +904,12 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			};
 		},
 
+		async tiklive() {
+			const [state, c, subs] = [await tikliveState(), await credentials(), await tiktokSubscriptions()];
+			const channels = [...new Set(subs.map(s => s.channel))];
+			return { hasKey: Boolean(c.tikliveKey), ...state, every: tikliveEvery(state.limit, channels.length), accounts: channels.map(channel => ({ channel, live: subs.some(s => s.channel === channel && s.state.live) })) };
+		},
+
 		// Asks Euler to send a test: it must come back to the panel within a few seconds
 		async testEuler(actor, channel) {
 			requireManage(actor);
@@ -882,6 +952,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 				kick: { clientId: c.kick?.clientId ?? '', hasSecret: Boolean(c.kick?.clientSecret) },
 				youtube: { hasApiKey: Boolean(c.youtubeApiKey) },
 				euler: { hasKey: Boolean(c.eulerKey) },
+				tiklive: { hasKey: Boolean(c.tikliveKey) },
 			};
 		},
 
@@ -905,7 +976,19 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 				// A wrong key is told now, not in five minutes
 				await createEulerClient({ fetchImpl, apiKey: eulerKey }).account();
 			}
-			await settings.set('streams.credentials', { twitch: pair('twitch'), kick: pair('kick'), youtubeApiKey, eulerKey });
+			let { tikliveKey } = c;
+			let tikliveLimit = null;
+			if (input.tikliveKey === null) {tikliveKey = undefined;}
+			else if (String(input.tikliveKey ?? '').trim()) {
+				tikliveKey = String(input.tikliveKey).trim().slice(0, 300);
+				({ limit: tikliveLimit } = await createTikliveClient({ fetchImpl, apiKey: tikliveKey }).usage());
+			}
+			await settings.set('streams.credentials', { twitch: pair('twitch'), kick: pair('kick'), youtubeApiKey, eulerKey, tikliveKey });
+			if (tikliveKey !== c.tikliveKey) {
+				// Every account is asked at the next check
+				tiklive.clear();
+				await settings.set(TIKLIVE_KEY, tikliveKey ? { limit: tikliveLimit } : {});
+			}
 			if (eulerKey !== c.eulerKey) {
 				if (eulerKey) {
 					// Several calls: the panel shows the alerts as they come
@@ -925,8 +1008,9 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 		async tick() {
 			const every = await Promise.all((await q.all.all()).map(toSubscription));
 			for (const s of every) if (s.state.live && s.state.data.manual && now() >= s.state.data.until) await liveEnded(s, { guessed: true });
+			// Nobody tells any more how this one goes (key removed, service down)
+			for (const s of every) if (s.platform === 'tiktok' && s.state.live && !s.state.data.manual && now() - s.state.startedAt > DAY && !tikliveKnows(s.channel)) await liveEnded(s, { guessed: true });
 			const subs = every.filter(s => s.enabled);
-			await announceWaiting(subs);
 			// Platforms asked during this check -> { ok: at least one answer, error }
 			const outcome = new Map();
 			const saw = (platform, error = null) => outcome.set(platform, { ok: !error || Boolean(outcome.get(platform)?.ok), error });
@@ -974,9 +1058,28 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 				euler = await eulerState();
 				saw('tiktok', Object.keys(euler.alerts).length && !euler.error ? null : euler.error ?? 'Aucune alerte en place.');
 			}
+			const tiktokSubs = subs.filter(s => s.platform === 'tiktok' && s.config.lives);
+			const answers = c.tikliveKey && tiktokSubs.length ? await askTiklive(c.tikliveKey, [...new Set(tiktokSubs.map(s => s.channel))]) : new Map();
+			if (answers.size) saw('tiktok');
+			await announceWaiting(tiktokSubs.filter(s => !answers.has(s.channel)));
 			// The same account followed twice (other channels, other messages) is asked once
 			const tiktok = new Map();
 			for (const s of subs.filter(x => x.platform === 'tiktok')) {
+				if (c.tikliveKey && s.config.lives) {
+					const failure = tiklive.get(s.channel)?.error ?? null;
+					if (answers.has(s.channel)) {
+						const error = await followTiklive(s.id, answers.get(s.channel)).then(() => null, e => e.message);
+						await setState(s.id, { checked_at: now(), error });
+						continue;
+					}
+					if (!failure) continue;
+					// Euler Stream, when it is there, takes over
+					if (!euler?.alerts[s.channel]) {
+						saw('tiktok', failure);
+						await setState(s.id, { checked_at: now(), error: failure });
+						continue;
+					}
+				}
 				// Told by hand: TikTok is not asked, the live would be closed or announced a second time
 				if (s.state.live && s.state.data.manual) continue;
 				// Euler Stream will tell

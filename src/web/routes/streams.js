@@ -27,6 +27,7 @@ export function registerStreamRoutes(app, { core }) {
 			// Last notifications sent by the phone relay, and the address it writes to
 			signals: await streams.signals(),
 			euler: await streams.euler(),
+			tiklive: await streams.tiklive(),
 			signalUrl: `${config.WEB_PUBLIC_URL ?? ''}/api/streams/signal`,
 			// Default messages per platform (new channel, « message par défaut » of the editor)
 			defaults: streamDefaults(),
@@ -61,7 +62,7 @@ export function registerStreamRoutes(app, { core }) {
 	app.delete('/api/streams/live', { config: { permission: 'notifications.manage' }, schema: { body: account } }, async request => streams.endLive(request.actor, request.body));
 	app.put('/api/streams/credentials', {
 		config: { permission: 'notifications.manage' },
-		schema: { body: { type: 'object', properties: { twitch: { type: ['object', 'null'] }, kick: { type: ['object', 'null'] }, youtubeApiKey: { type: ['string', 'null'], maxLength: 200 }, eulerKey: { type: ['string', 'null'], maxLength: 300 } } } },
+		schema: { body: { type: 'object', properties: { twitch: { type: ['object', 'null'] }, kick: { type: ['object', 'null'] }, youtubeApiKey: { type: ['string', 'null'], maxLength: 200 }, eulerKey: { type: ['string', 'null'], maxLength: 300 }, tikliveKey: { type: ['string', 'null'], maxLength: 300 } } } },
 	}, async (request) => streams.setCredentials(request.actor, request.body));
 }
 
