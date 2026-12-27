@@ -448,7 +448,7 @@ test('twitch clips: off by default, and an API error stays on the channel withou
 	assert.equal((await streams.get(sub.id)).state.error, null);
 });
 
-const person = (id, permissions = []) => ({ id, source: 'discord', can: p => permissions.includes(p) });
+const person = (id, permissions = []) => ({ id, source: 'bot', can: p => permissions.includes(p) });
 
 test('tiktok refused: checks get rarer, the staff is told once, a new answer resets it', async () => {
 	const { streams, owner, world, advance } = await setup();
