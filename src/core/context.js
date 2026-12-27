@@ -162,7 +162,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 	const takeovers = createTakeovers({ db, network, audit, executor, settings, logger });
 	logs.registerCategory('takeovers', 'Reprises (entreprises, groupes illégaux)');
 	const absences = createAbsences({ db, network, ranks, audit, executor, settings, logger });
-	const streams = createStreams({ db, network, audit, executor, settings, logs, variables, fetchImpl, logger });
+	const streams = createStreams({ db, network, audit, executor, settings, logs, variables, notify: async n => core.notifications?.push(n), fetchImpl, logger });
 	const feeds = createFeeds({ db, network, audit, executor, logs, variables, fetchImpl, logger });
 	const fivem = createFivem({ db, network, audit, executor, settings, logs, uploads, fetchImpl, logger });
 	stats.addVariables(async () => core.fivem.variables());
@@ -270,6 +270,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 	core.notifications = createNotifications({ db });
 	core.notifications.registerType('invite_contest', { label: 'Concours d’invitations terminés', permission: 'invites.manage' });
 	core.notifications.registerType('leaderboard', { label: 'Classements terminés, lots à remettre', permission: 'leaderboards.manage' });
+	core.notifications.registerType('stream_down', { label: 'Plateforme de stream qui ne répond plus', permission: 'notifications.manage' });
 	core.notifications.registerType('role_claim', { label: 'Demandes de rôle à traiter', permission: 'roleclaims.review' });
 	attachNotificationSources({ notifications: core.notifications, audit, tickets, network, executor, logger });
 	// Public page (no login); the maintenance block shows only when a fivemEvents service exists

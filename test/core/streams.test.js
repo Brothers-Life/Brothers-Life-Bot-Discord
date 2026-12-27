@@ -23,7 +23,7 @@ function feed(videos) {
 
 async function setup() {
 	let clock = Date.UTC(2026, 9, 1, 18, 0);
-	const world = { twitch: [], videos: [], clips: [], tiktok: null, tokenCalls: 0, tiktokCalls: 0, clipCalls: [], userCalls: 0, vods: [] };
+	const world = { twitch: [], videos: [], clips: [], tiktok: null, tokenCalls: 0, tiktokCalls: 0, told: [], clipCalls: [], userCalls: 0, vods: [] };
 	const fetchImpl = async (url) => {
 		if (url.startsWith('https://id.twitch.tv/')) {
 			world.tokenCalls++;
@@ -42,7 +42,7 @@ async function setup() {
 		if (url.startsWith('https://www.youtube.com/feeds/')) return text(feed(world.videos));
 		if (url.startsWith('https://www.tiktok.com/api-live/user/room/')) {
 			world.tiktokCalls++;
-			return json(world.tiktok);
+			return world.tiktokDown ? json({}, 403) : json(world.tiktok);
 		}
 		if (url.includes('/live')) return text('<html>offline</html>');
 		return json({}, 404);
@@ -51,7 +51,7 @@ async function setup() {
 	const { core, executor } = ctx;
 	executor.channels.set(CHANNEL, { guildId: MAIN, name: 'streams' });
 	executor.memberRoles.set(`${MAIN}:${STREAMER}`, []);
-	const streams = createStreams({ db: core.db, network: core.network, audit: core.audit, executor, settings: core.settings, logs: core.logs, fetchImpl, logger: { warn: () => undefined }, now: () => clock });
+	const streams = createStreams({ db: core.db, network: core.network, audit: core.audit, executor, settings: core.settings, logs: core.logs, fetchImpl, logger: { warn: () => undefined }, now: () => clock, notify: async n => world.told.push(n) });
 	return { ...ctx, streams, world, advance: (ms) => { clock += ms; } };
 }
 
@@ -446,4 +446,87 @@ test('twitch clips: off by default, and an API error stays on the channel withou
 	await streams.tick();
 	assert.equal(world.clipCalls.length, 2);
 	assert.equal((await streams.get(sub.id)).state.error, null);
+});
+
+const person = (id, permissions = []) => ({ id, source: 'discord', can: p => permissions.includes(p) });
+
+test('tiktok refused: checks get rarer, the staff is told once, a new answer resets it', async () => {
+	const { streams, owner, world, advance } = await setup();
+	const sub = await streams.save(owner, { platform: 'tiktok', channel: 'brl.officiel', targets: [target] });
+	world.tiktokDown = true;
+	for (let i = 0; i < 60; i++) {
+		await streams.tick();
+		advance(60_000);
+	}
+	assert.ok(world.tiktokCalls <= 7, `${world.tiktokCalls} calls in an hour`);
+	assert.match((await streams.get(sub.id)).state.error, /\/live/);
+	assert.equal(world.told.length, 1);
+	assert.equal(world.told[0].type, 'stream_down');
+	world.tiktokDown = false;
+	world.tiktok = tiktokRoom(4);
+	advance(6 * 3_600_000);
+	await streams.tick();
+	assert.equal((await streams.get(sub.id)).state.error, null);
+	assert.deepEqual(await streamsDown(streams, world), []);
+});
+
+async function streamsDown(streams, world) {
+	world.told.length = 0;
+	await streams.tick();
+	return world.told;
+}
+
+test('phone relay: a TikTok notification announces the live once, other texts do nothing and are not kept', async () => {
+	const { streams, owner, executor, world, advance } = await setup();
+	world.tiktokDown = true;
+	const sub = await streams.save(owner, { platform: 'tiktok', channel: 'brl.officiel', targets: [target], config: { signalName: 'Brothers Life 🔥', manualHours: 2 } });
+	await streams.save(owner, { platform: 'tiktok', channel: 'filtre', targets: [target], config: { requireWords: ['#brotherslife'] } });
+	const phone = person('300000000000000077', ['notifications.signal']);
+	await assert.rejects(streams.signal(person('300000000000000078'), 'x'), /notifications.signal/);
+
+	assert.equal((await streams.signal(phone, 'brl.officiel t’a envoyé un message')).result, 'other');
+	assert.equal((await streams.signals())[0].text, null, 'a private message is never kept');
+	assert.equal((await streams.signal(phone, 'inconnu est en LIVE')).result, 'unknown');
+	assert.equal((await streams.signal(phone, 'pasbrl.officiel est en LIVE')).result, 'unknown', 'whole names only');
+	assert.equal((await streams.signal(phone, 'filtre est en LIVE : autre jeu')).result, 'filtered');
+	assert.equal(executor.announcements.length, 0);
+
+	// Two phones at once: one message
+	const both = await Promise.all([1, 2].map(() => streams.signal(phone, 'TikTok\nBROTHERS LIFE 🔥 est en LIVE : Course avec @filtre')));
+	assert.deepEqual(both.map(r => r.result).sort(), ['already', 'announced']);
+	assert.equal(executor.announcements.length, 1);
+	const { payload } = executor.announcements[0];
+	assert.equal(payload.embed.title, 'Course avec @filtre');
+	assert.equal(payload.embed.url, 'https://www.tiktok.com/@brl.officiel/live');
+	assert.equal(payload.embed.fields.length, 1, 'no viewers field: TikTok does not say');
+
+	advance(60 * 60_000);
+	await streams.tick();
+	assert.equal((await streams.get(sub.id)).state.live, true, 'a check does not close it');
+	advance(61 * 60_000);
+	await streams.tick();
+	assert.equal((await streams.get(sub.id)).state.live, false, 'closed on its own after the chosen time');
+	assert.equal((await streams.signal(phone, 'filtre est en direct : ville #BrothersLife')).result, 'announced');
+});
+
+test('/live: a streamer announces their own account only, then ends it', async () => {
+	const { streams, owner, executor } = await setup();
+	await streams.save(owner, { platform: 'tiktok', channel: 'brl.officiel', displayName: 'BRL', targets: [target], config: { requireWords: ['#brotherslife'], liveRole: { userId: STREAMER, roleByGuild: { [MAIN]: LIVE_ROLE } } } });
+	await streams.save(owner, { platform: 'tiktok', channel: 'autre', targets: [target] });
+	const streamer = person(STREAMER);
+	await assert.rejects(streams.goLive(person('300000000000000078')), /relié/);
+	await assert.rejects(streams.goLive(streamer, { channel: 'autre' }), /pas à toi/);
+	assert.deepEqual((await streams.accounts(streamer)).map(a => a.channel), ['brl.officiel']);
+
+	assert.equal((await streams.goLive(streamer, { title: 'Soirée RP' })).name, 'BRL');
+	assert.equal(executor.announcements.at(-1).payload.embed.title, 'Soirée RP');
+	assert.ok(executor.memberRoles.get(`${MAIN}:${STREAMER}`).includes(LIVE_ROLE));
+	await assert.rejects(streams.goLive(streamer), /déjà annoncé/);
+	await streams.endLive(streamer);
+	assert.ok(!executor.memberRoles.get(`${MAIN}:${STREAMER}`).includes(LIVE_ROLE));
+	await assert.rejects(streams.endLive(streamer), /Aucun live/);
+	await assert.rejects(streams.goLive(streamer), /10 minutes/);
+	await assert.rejects(streams.goLive(owner), /Précise le compte/);
+	await streams.goLive(owner, { channel: '@autre' });
+	assert.equal(executor.announcements.length, 2);
 });

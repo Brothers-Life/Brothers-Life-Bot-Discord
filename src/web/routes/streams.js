@@ -16,7 +16,7 @@ const body = {
 
 // Stream and video notifications
 export function registerStreamRoutes(app, { core }) {
-	const { streams, network, executor } = core;
+	const { streams, network, executor, config } = core;
 
 	app.get('/api/streams', { config: { permission: 'notifications.view' } }, async () => {
 		const guilds = (await network.list()).filter(g => g.status === 'active' && g.botPresent);
@@ -24,6 +24,9 @@ export function registerStreamRoutes(app, { core }) {
 			subscriptions: await streams.list(),
 			history: await streams.history(100),
 			credentials: await streams.credentials(),
+			// Last notifications sent by the phone relay, and the address it writes to
+			signals: await streams.signals(),
+			signalUrl: `${config.WEB_PUBLIC_URL ?? ''}/api/streams/signal`,
 			// Default messages per platform (new channel, « message par défaut » of the editor)
 			defaults: streamDefaults(),
 			// Where to post and whom to ping, as for announcements
@@ -49,6 +52,11 @@ export function registerStreamRoutes(app, { core }) {
 		config: { permission: 'notifications.manage' },
 		schema: { params: idParam, querystring: { type: 'object', properties: { kind: { type: 'string', enum: ['live', 'video', 'clip'] } } } },
 	}, async (request) => streams.test(request.actor, request.params.id, request.query.kind));
+	// Phone relay: the text of a TikTok notification as it is, in plain text (nothing to escape on the phone)
+	app.post('/api/streams/signal', { config: { permission: 'notifications.signal' }, bodyLimit: 8192, schema: { body: { type: 'string', maxLength: 4000 } } }, async request => streams.signal(request.actor, request.body));
+	const account = { type: 'object', required: ['channel'], properties: { channel: { type: 'string', maxLength: 100 }, title: { type: 'string', maxLength: 200 } } };
+	app.post('/api/streams/live', { config: { permission: 'notifications.manage' }, schema: { body: account } }, async request => streams.goLive(request.actor, request.body));
+	app.delete('/api/streams/live', { config: { permission: 'notifications.manage' }, schema: { body: account } }, async request => streams.endLive(request.actor, request.body));
 	app.put('/api/streams/credentials', {
 		config: { permission: 'notifications.manage' },
 		schema: { body: { type: 'object', properties: { twitch: { type: ['object', 'null'] }, kick: { type: ['object', 'null'] }, youtubeApiKey: { type: ['string', 'null'], maxLength: 200 } } } },

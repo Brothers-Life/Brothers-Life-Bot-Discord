@@ -310,6 +310,7 @@ const TITLES = {
 	'stream.test': 'Notification de stream testée',
 	'stream.credentials': 'Clés des plateformes de stream modifiées',
 	'stream.live': 'Live annoncé',
+	'stream.end': 'Live terminé à la main',
 	'stream.video': 'Vidéo annoncée',
 	'stream.clip': 'Clip annoncé',
 	'feed.create': 'Flux ajouté',

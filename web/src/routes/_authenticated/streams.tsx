@@ -1,7 +1,7 @@
 import { useState } from 'react'
-import { createFileRoute } from '@tanstack/react-router'
+import { Link, createFileRoute } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, BellRing, FlaskConical, KeyRound, Pencil, Plus, Radio, RotateCcw, Rss, Save, Trash2, Tv } from 'lucide-react'
+import { AlertTriangle, BellRing, FlaskConical, KeyRound, Pencil, Plus, Radio, RotateCcw, Rss, Save, Smartphone, Square, Trash2, Tv } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import type { AnnouncementEmbed, AnnouncementTarget, AnnouncementTargetsPayload } from '@/lib/types'
@@ -38,6 +38,8 @@ type Payload = { content: string; embed: AnnouncementEmbed }
 type Config = {
   lives: boolean; videos: boolean; shorts: boolean; requireWords: string[]; excludeWords: string[]; endAction: 'edit' | 'delete' | 'none'; watchButton: boolean; refresh: boolean
   liveRole: { userId: string | null; roleByGuild: Record<string, string> }
+  // TikTok: name in the phone notification, hours before a live announced by hand is closed
+  signalName: string; manualHours: number
   // null = same channels as the lives
   videoTargets: AnnouncementTarget[] | null; clipTargets: AnnouncementTarget[] | null
 }
@@ -45,11 +47,12 @@ type Payloads = { live: Payload; video: Payload; clip: Payload }
 type Kind = keyof Payloads
 type Subscription = {
   id: number; platform: Platform; channel: string; displayName: string; targets: AnnouncementTarget[]; payloads: Payloads; config: Config; enabled: boolean
-  state: { live: boolean; title: string | null; game: string | null; peakViewers: number; startedAt: number | null; lastVideoAt: number | null; checkedAt: number | null; error: string | null }
+  state: { live: boolean; title: string | null; game: string | null; peakViewers: number; startedAt: number | null; lastVideoAt: number | null; checkedAt: number | null; error: string | null; data: { manual?: boolean } }
 }
+type Signal = { at: number; text: string | null; result: 'announced' | 'already' | 'filtered' | 'unknown' | 'failed' | 'other'; channel: string | null }
 type History = { id: number; subscriptionId: number; displayName: string; platform: Platform; kind: 'live' | 'video' | 'short' | 'end' | 'test'; title: string | null; url: string | null; channels: number; at: number }
 type Credentials = { twitch: { clientId: string; hasSecret: boolean }; kick: { clientId: string; hasSecret: boolean }; youtube: { hasApiKey: boolean } }
-type Data = { subscriptions: Subscription[]; history: History[]; credentials: Credentials; defaults: Record<Platform, Payloads>; guilds: AnnouncementTargetsPayload }
+type Data = { subscriptions: Subscription[]; history: History[]; credentials: Credentials; defaults: Record<Platform, Payloads>; guilds: AnnouncementTargetsPayload; signals: Signal[]; signalUrl: string }
 
 const PLATFORM: Record<Platform, { label: string; color: string; hint: string }> = {
   twitch: { label: 'Twitch', color: '#9146ff', hint: 'Nom de la chaîne (twitch.tv/…)' },
@@ -68,7 +71,7 @@ const announced = (s: Pick<Subscription, 'targets' | 'config' | 'platform'>) => 
 const salonCount = (s: Subscription) => new Set(announced(s).flatMap((k) => targetsOf(s, k).map((t) => t.channelId))).size
 const withEmbed = (p: Payload): Payload => ({ ...p, embed: { ...EMPTY_EMBED, ...p.embed } })
 
-const EMPTY_CONFIG: Config = { lives: true, videos: true, shorts: false, requireWords: [], excludeWords: [], endAction: 'edit', watchButton: true, refresh: true, liveRole: { userId: null, roleByGuild: {} }, videoTargets: null, clipTargets: null }
+const EMPTY_CONFIG: Config = { lives: true, videos: true, shorts: false, requireWords: [], excludeWords: [], endAction: 'edit', watchButton: true, refresh: true, liveRole: { userId: null, roleByGuild: {} }, signalName: '', manualHours: 4, videoTargets: null, clipTargets: null }
 
 function PlatformBadge({ platform }: { platform: Platform }) {
   return <span className='rounded px-1.5 py-0.5 text-xs font-semibold text-white' style={{ background: PLATFORM[platform].color, color: platform === 'kick' ? '#000' : '#fff' }}>{PLATFORM[platform].label}</span>
@@ -89,6 +92,13 @@ function StreamsPage() {
     mutationFn: ({ s, kind }: { s: Subscription; kind: Kind }) => api<{ sent: number; total: number }>(`/streams/${s.id}/test?kind=${kind}`, { method: 'POST' }),
     onSuccess: (r) => { if (r.sent === r.total) toast.success('Essai envoyé, sans mention'); else toast.warning(`Essai envoyé dans ${r.sent} salon(s) sur ${r.total}`); refresh() },
   })
+  const announce = useMutation({
+    mutationFn: (s: Subscription) => api('/streams/live', { method: s.state.live ? 'DELETE' : 'POST', body: { channel: s.channel } }),
+    onSuccess: (_, s) => { toast.success(s.state.live ? 'Live terminé' : 'Live annoncé'); refresh() },
+  })
+  const runAnnounce = async (s: Subscription) => {
+    if (s.state.live || await confirm({ title: `Annoncer le live de ${s.displayName} ?`, desc: `Le message part maintenant dans ${salonCount(s)} salon(s), avec les mentions choisies.`, confirmText: 'Annoncer' })) announce.mutate(s)
+  }
   const runTest = async (s: Subscription, kind: Kind) => {
     if (await confirm(testConfirm(targetsOf(s, kind), data?.guilds ?? [], `un exemple d’annonce (${kindLabel(kind, s.platform).toLowerCase()}) de ${s.displayName}`))) test.mutate({ s, kind })
   }
@@ -142,6 +152,9 @@ function StreamsPage() {
                         {manage && (
                           <div className='flex flex-wrap items-center gap-2'>
                             <Switch checked={s.enabled} onCheckedChange={() => toggle.mutate(s)} aria-label={`Activer ${s.displayName}`} />
+                            {s.platform === 'tiktok' && s.config.lives && s.enabled && (!s.state.live || s.state.data.manual) && (
+                              <Button size='sm' variant='outline' onClick={() => void runAnnounce(s)} disabled={announce.isPending}>{s.state.live ? <><Square /> Terminer le live</> : <><Radio /> Annoncer le live</>}</Button>
+                            )}
                             {announced(s).length > 1 ? (
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild><Button size='sm' variant='outline' disabled={test.isPending}><FlaskConical /> {TEST_LABEL}</Button></DropdownMenuTrigger>
@@ -162,6 +175,8 @@ function StreamsPage() {
                   </ul>
                 )}
               </Section>
+
+              {manage && data.subscriptions.some((s) => s.platform === 'tiktok') && <TiktokRelay signals={data.signals} url={data.signalUrl} />}
 
               {manage && <CredentialsSection key={JSON.stringify(data.credentials)} credentials={data.credentials} />}
 
@@ -191,6 +206,61 @@ function StreamsPage() {
   )
 }
 
+const SIGNAL: Record<Signal['result'], { label: string; tone: 'success' | 'warning' | 'danger' | 'neutral' }> = {
+  announced: { label: 'Live annoncé', tone: 'success' },
+  already: { label: 'Déjà annoncé', tone: 'neutral' },
+  filtered: { label: 'Bloqué par le filtre de mots', tone: 'warning' },
+  unknown: { label: 'Aucun compte reconnu', tone: 'warning' },
+  failed: { label: 'Envoi refusé par Discord', tone: 'danger' },
+  other: { label: 'Pas une annonce de live', tone: 'neutral' },
+}
+
+// TikTok no longer tells the bot who is live: a phone passes on the notifications of the app, or somebody uses /live
+function TiktokRelay({ signals, url }: { signals: Signal[]; url: string }) {
+  const copy = (text: string) => void navigator.clipboard.writeText(text).then(() => toast.success('Copié'), () => toast.error('Copie impossible'))
+  return (
+    <Section title='Lives TikTok : gratuit, par téléphone ou à la main' description='TikTok ne laisse plus les bots voir qui est en live. Un téléphone Android qui reçoit les notifications de TikTok peut prévenir le bot, tout seul.'>
+      <div className='grid grid-cols-[minmax(0,1fr)] gap-6 p-4 lg:grid-cols-2'>
+        <div className='grid content-start gap-4 text-sm'>
+          <div className='grid gap-1.5'>
+            <h3 className='flex items-center gap-2 font-medium'><Radio className='size-4' /> À la main</h3>
+            <p className='text-muted-foreground'>Le streamer tape <code>/live debut</code> sur Discord, puis <code>/live fin</code>. Relie d’abord son compte : crayon de la chaîne, onglet « Rôle en live », membre Discord du streamer. Le staff a aussi le bouton « Annoncer le live » ci-dessus.</p>
+          </div>
+          <div className='grid gap-1.5'>
+            <h3 className='flex items-center gap-2 font-medium'><Smartphone className='size-4' /> Automatique, avec un téléphone Android</h3>
+            <ol className='grid list-decimal gap-1.5 ps-5 text-muted-foreground'>
+              <li>Dans TikTok, suis chaque streamer et active ses notifications de LIVE (la cloche de son profil).</li>
+              <li>Crée une clé dans la page <Link to='/developer' className='text-foreground underline'>API</Link>, limitée à « Annoncer un live TikTok ».</li>
+              <li>Installe MacroDroid et crée une macro. Déclencheur : notification reçue, application TikTok, texte contenant « LIVE ».</li>
+              <li>Action : requête HTTP, méthode POST, vers l’adresse ci-dessous. Type de contenu <code>text/plain</code>, et dans le corps le titre puis le texte de la notification (menu « … » du champ).</li>
+              <li>Ajoute l’en-tête <code>Authorization</code> avec la valeur <code>Bearer</code>, un espace, puis ta clé.</li>
+              <li>Retire MacroDroid et TikTok de l’économie de batterie, sinon Android les endort.</li>
+            </ol>
+            <div className='flex min-w-0 items-center gap-2'>
+              <code className='min-w-0 flex-1 truncate rounded bg-muted px-2 py-1.5 text-xs'>{url}</code>
+              <Button size='sm' variant='outline' onClick={() => copy(url)}>Copier</Button>
+            </div>
+          </div>
+        </div>
+        <div className='grid min-w-0 content-start gap-2 text-sm'>
+          <h3 className='font-medium'>Dernières notifications reçues</h3>
+          {!signals.length ? <EmptyState title='Rien reçu pour l’instant'>La première notification envoyée par le téléphone s’affichera ici, avec ce que le bot en a compris.</EmptyState> : (
+            <ul className='divide-y rounded-md border'>
+              {signals.map((s) => (
+                <li key={s.at} className='grid gap-1 px-3 py-2'>
+                  <div className='flex flex-wrap items-center gap-2'><Pill tone={SIGNAL[s.result].tone}>{SIGNAL[s.result].label}</Pill>{s.channel && <span>@{s.channel}</span>}<span className='text-xs text-muted-foreground'>{ago(s.at)}</span></div>
+                  {s.text && <span className='break-words text-xs text-muted-foreground'>{s.text}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className='text-xs text-muted-foreground'>« Aucun compte reconnu » : recopie le nom vu dans la notification dans la fiche de la chaîne. « Bloqué par le filtre » : la notification ne contient pas le mot demandé (par exemple #brotherslife) ; retire le filtre de cette chaîne pour annoncer tous ses lives.</p>
+        </div>
+      </div>
+    </Section>
+  )
+}
+
 function CredentialsSection({ credentials: c }: { credentials: Credentials }) {
   const qc = useQueryClient()
   const [twitch, setTwitch] = useState({ clientId: c.twitch.clientId, clientSecret: '' })
@@ -211,7 +281,7 @@ function CredentialsSection({ credentials: c }: { credentials: Credentials }) {
   return (
     <Section
       title='Clés des plateformes'
-      description='Twitch et Kick demandent une application développeur (ID client et secret). YouTube et TikTok marchent sans clé ; une clé API YouTube Data détecte les lives de façon plus fiable. Les secrets ne sont jamais réaffichés.'
+      description='Twitch et Kick demandent une application développeur (ID client et secret). YouTube marche sans clé ; une clé API YouTube Data détecte les lives de façon plus fiable. Les secrets ne sont jamais réaffichés.'
       actions={<Button size='sm' onClick={() => save.mutate()} disabled={save.isPending}><KeyRound /> Enregistrer</Button>}
     >
       <div className='grid grid-cols-[minmax(0,1fr)] gap-5 p-4 lg:grid-cols-3'>
@@ -362,6 +432,18 @@ function SubscriptionDialog({ initial, guilds, defaults, onClose }: { initial: P
                 <Input id='st-name' value={displayName} maxLength={100} onChange={(e) => setDisplayName(e.target.value)} placeholder='Nom de la chaîne par défaut' />
               </div>
             </div>
+            {platform === 'tiktok' && (
+              <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-3'>
+                <div className='grid content-start gap-1.5 sm:col-span-2'>
+                  <Label htmlFor='st-signal'>Nom dans la notification TikTok</Label>
+                  <Input id='st-signal' value={config.signalName} maxLength={100} onChange={(e) => set({ signalName: e.target.value })} placeholder='Seulement si ce n’est ni le @compte ni le nom affiché' />
+                </div>
+                <div className='grid content-start gap-1.5'>
+                  <Label htmlFor='st-hours'>Fermer l’annonce après (heures)</Label>
+                  <Input id='st-hours' type='number' min={1} max={12} value={config.manualHours} onChange={(e) => set({ manualHours: Number(e.target.value) })} />
+                </div>
+              </div>
+            )}
             <div className='flex flex-wrap gap-6'>
               <label className='flex items-center gap-2 text-sm'><Switch checked={config.lives} onCheckedChange={(v) => set({ lives: v })} /> Annoncer les lives</label>
               {youtube && <label className='flex items-center gap-2 text-sm'><Switch checked={config.videos} onCheckedChange={(v) => set({ videos: v })} /> Nouvelles vidéos</label>}
@@ -409,7 +491,7 @@ function SubscriptionDialog({ initial, guilds, defaults, onClose }: { initial: P
             </TabsContent>
           )}
           <TabsContent value='role' className='mt-4 grid gap-4'>
-            <p className='text-sm text-muted-foreground'>Pendant ses lives, le membre Discord qui possède la chaîne reçoit un rôle, retiré à la fin.</p>
+            <p className='text-sm text-muted-foreground'>Pendant ses lives, le membre Discord qui possède la chaîne reçoit un rôle, retiré à la fin.{platform === 'tiktok' ? ' C’est aussi ce membre qui peut annoncer cette chaîne avec /live.' : ''}</p>
             <div className='grid gap-1.5 sm:max-w-sm'>
               <Label>Membre Discord du streamer</Label>
               <UserPicker value={config.liveRole.userId ?? ''} onChange={(id) => set({ liveRole: { ...config.liveRole, userId: id || null } })} />

@@ -139,3 +139,14 @@ test('the panel manages keys with its session', async () => {
 	const revoked = await app.inject({ method: 'DELETE', url: `/api/api-keys/${created.json().id}`, cookies: { sid }, headers });
 	assert.equal(revoked.statusCode, 200);
 });
+
+test('phone relay: plain text notification, with a key limited to it', async () => {
+	const { core, owner, app } = await setup();
+	const { secret } = await core.apiKeys.create(owner, { name: 'Phone', permissions: ['notifications.signal'] });
+	const send = (payload, headers = {}) => app.inject({ method: 'POST', url: '/api/streams/signal', payload, headers: { 'content-type': 'text/plain', authorization: `Bearer ${secret}`, ...headers } });
+	const ok = await send('quelqu"un\nest en LIVE : "test"');
+	assert.equal(ok.statusCode, 200, ok.body);
+	assert.equal(ok.json().result, 'unknown');
+	assert.equal((await send('x', { authorization: 'Bearer brl_faux' })).statusCode, 401);
+	assert.equal((await app.inject({ method: 'GET', url: '/api/streams', headers: { authorization: `Bearer ${secret}` } })).statusCode, 403);
+});

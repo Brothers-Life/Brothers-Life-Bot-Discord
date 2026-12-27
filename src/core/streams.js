@@ -3,10 +3,11 @@ import { ForbiddenError, NotFoundError, ValidationError } from './errors.js';
 import { normalizePayload, normalizeTargets } from './announcements.js';
 import { fillPayload } from './onboarding.js';
 import { filterWords, passesWords } from './wordFilter.js';
-import { createTokenCache, kickAvatar, kickLive, tiktokLive, twitchClips, twitchLive, twitchUsers, twitchVod, youtubeAvatar, youtubeChannelId, youtubeLive, youtubeVideos } from './streamProviders.js';
+import { createTokenCache, kickAvatar, kickLive, tiktokLive, tiktokVideos, twitchClips, twitchLive, twitchUsers, twitchVod, youtubeAvatar, youtubeChannelId, youtubeLive, youtubeVideos } from './streamProviders.js';
 
 definePermission('notifications.view', { label: 'Voir les notifications de streams et vidéos', category: 'Communauté' });
 definePermission('notifications.manage', { label: 'Gérer les notifications de streams et vidéos (et les clés des plateformes)', category: 'Communauté' });
+definePermission('notifications.signal', { label: 'Annoncer un live TikTok (relais par téléphone, /live)', category: 'Communauté' });
 
 const SNOWFLAKE = /^\d{17,20}$/;
 const YOUTUBE_EVERY = 5 * 60_000;
@@ -18,6 +19,16 @@ const PER_CHECK = 3;
 const REFRESH_EVERY = 5 * 60_000;
 const AVATAR_TTL = 6 * 3_600_000;
 const ENDED_COLOR = '#4f545c';
+// TikTok refuses: checks get rarer, up to this wait
+const RETRY_MAX = 6 * 3_600_000;
+// A platform that keeps failing this long is told to the staff, once
+const DOWN_AFTER = 30 * 60_000;
+// A phone can show the notification of the same live again; a member cannot ping twice in a row
+const SIGNAL_REPEAT = 30 * 60_000;
+const MANUAL_REPEAT = 10 * 60_000;
+const SIGNALS_KEPT = 10;
+const SIGNALS_KEY = 'streams.signals';
+const DOWN_KEY = 'streams.down';
 const COLORS = { twitch: '#9146ff', youtube: '#ff0000', kick: '#53fc18', tiktok: '#ff0050' };
 export const PLATFORMS = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok' };
 // What each platform can announce. `clip` = Twitch clips and YouTube Shorts
@@ -124,6 +135,21 @@ function watchButton(platform, kind, url) {
 	return [{ label, url, emoji: { live: '🔴', video: '▶️', clip: '🎬' }[kind] }];
 }
 
+const plain = text => String(text ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+const oneLine = (text, max) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+// Where a name stands in the text as a whole word, -1 when it is not there
+function wordAt(text, name) {
+	const word = plain(name).trim();
+	if (word.length < 3) return -1;
+	return text.search(new RegExp(`(?<![\\p{L}\\p{N}_])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'u'));
+}
+
+// "x est en LIVE : le titre" -> le titre
+function signalTitle(text) {
+	return oneLine(/(?<![\p{L}\p{N}_])(?:live|direct)(?![\p{L}\p{N}_])[^:]{0,20}:\s*(.+)$/iu.exec(text)?.[1], 200);
+}
+
 export function normalizeStreamConfig(input = {}) {
 	const role = input.liveRole ?? {};
 	const roles = {};
@@ -138,6 +164,9 @@ export function normalizeStreamConfig(input = {}) {
 		// Link button under the message, and the live's message kept up to date while it runs
 		watchButton: input.watchButton !== false,
 		refresh: input.refresh !== false,
+		// TikTok: name shown by the phone notification when it is not the @account, hours before a live told by hand is closed
+		signalName: oneLine(input.signalName, 100),
+		manualHours: Math.min(12, Math.max(1, Math.round(Number(input.manualHours)) || 4)),
 		liveRole: { userId: SNOWFLAKE.test(role.userId ?? '') ? role.userId : null, roleByGuild: roles },
 		// null = same channels as the lives
 		videoTargets: Array.isArray(input.videoTargets) ? normalizeTargets(input.videoTargets.slice(0, 50)) : null,
@@ -157,12 +186,16 @@ function durationText(ms) {
 	return h ? `${h} h ${String(minutes % 60).padStart(2, '0')}` : `${minutes} min`;
 }
 
-export function createStreams({ db, network, audit, executor, settings, logs, variables = null, fetchImpl = fetch, logger = console, now = Date.now }) {
+export function createStreams({ db, network, audit, executor, settings, logs, variables = null, notify: tell = null, fetchImpl = fetch, logger = console, now = Date.now }) {
 	logs.registerCategory('stream', 'Notifications de streams et vidéos');
 	const token = createTokenCache({ fetchImpl, now });
 	const twitchAccounts = new Map();
 	// `${platform}:${channel}` -> { url, at }
 	const avatars = new Map();
+	// TikTok account -> { failures, at: next check }
+	const tiktokRetry = new Map();
+	// Subscriptions whose live is being announced by hand: a double click or two phones give one message
+	const starting = new Set();
 
 	const q = {
 		all: db.prepare('SELECT * FROM stream_subscriptions ORDER BY platform, lower(display_name), id'),
@@ -239,6 +272,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			const c = await credentials();
 			if (s.platform === 'twitch' && c.twitch?.clientId && c.twitch?.clientSecret) found = (await twitchUsers({ fetchImpl, token, users: twitchAccounts, ...c.twitch }, [s.channel])).get(s.channel)?.avatar ?? '';
 			if (s.platform === 'kick' && data.userId && c.kick?.clientId && c.kick?.clientSecret) found = await kickAvatar({ fetchImpl, token, ...c.kick }, data.userId);
+			if (s.platform === 'tiktok') found = (await tiktokVideos({ fetchImpl }, s.channel)).avatar;
 			if (s.platform === 'youtube') found = await youtubeAvatar({ fetchImpl }, s.channel);
 		}
 		catch (error) {
@@ -315,12 +349,13 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 	async function liveStarted(s, live) {
 		let messages = [];
 		let avatar = '';
-		const shown = s.config.lives && passesWords(s.config, filterText(live));
+		const shown = s.config.lives && (live.manual || passesWords(s.config, filterText(live)));
 		if (shown) {
 			let data;
 			({ messages, data } = await notify(s, 'live', live));
 			avatar = data.avatar;
-			await record(system, 'stream.live', s, { title: live.title, url: live.url });
+			if (live.manual && !messages.length) throw new ValidationError('Le message n’a pu partir dans aucun salon : vérifie les droits du bot.');
+			await record(live.by ?? system, 'stream.live', s, { title: live.title, url: live.url });
 		}
 		const holders = [];
 		if (shown && s.config.liveRole.userId) {
@@ -330,14 +365,15 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			}
 		}
 		await setState(s.id, {
-			live_id: live.id, live_started_at: live.startedAt ?? now(), live_title: live.title, live_game: live.game, peak_viewers: live.viewers ?? 0,
+			live_id: live.id, live_started_at: live.startedAt ?? now(), live_title: live.title, live_game: live.game, peak_viewers: live.viewers || 0,
 			live_messages: JSON.stringify(messages), role_holders: JSON.stringify(holders),
-			live_data: JSON.stringify({ name: live.name || null, url: live.url || null, avatar: avatar || null, userId: live.userId ?? null, refreshedAt: now() }),
+			live_data: JSON.stringify({ name: live.name || null, url: live.url || null, avatar: avatar || null, userId: live.userId ?? null, refreshedAt: now(), ...(live.manual ? { manual: true, until: now() + s.config.manualHours * 3_600_000 } : {}) }),
 		});
 	}
 
 	// What the live's message becomes at its end: how long it lasted, its peak, a link to the replay or the channel
-	async function endedMessage(s) {
+	// `guessed`: closed on its own after a while, the real end is unknown
+	async function endedMessage(s, guessed) {
 		const st = s.state;
 		const name = (st.data.name || s.displayName).slice(0, 200);
 		let replay = null;
@@ -353,7 +389,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			content: `⚫ **${name}** a terminé son live.`,
 			embed: {
 				enabled: true, authorName: name, authorIconUrl: avatar, title: (st.title || s.displayName).slice(0, 256), url: link, description: '',
-				fields: [
+				fields: guessed ? [{ name: '🕒 Début', value: `<t:${seconds(st.startedAt)}:t>`, inline: true }] : [
 					{ name: '⏱️ Durée', value: durationText(end - st.startedAt), inline: true },
 					...(st.peakViewers ? [{ name: '👀 Pic', value: `${st.peakViewers} spectateur${st.peakViewers > 1 ? 's' : ''}`, inline: true }] : []),
 					...(st.game ? [{ name: '🎮 Jeu', value: st.game.slice(0, 1024), inline: true }] : []),
@@ -366,9 +402,9 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 		return { payload, buttons };
 	}
 
-	async function liveEnded(s) {
+	async function liveEnded(s, { guessed = false } = {}) {
 		const st = s.state;
-		const ended = s.config.endAction === 'edit' && st.messages.length ? await endedMessage(s) : null;
+		const ended = s.config.endAction === 'edit' && st.messages.length ? await endedMessage(s, guessed) : null;
 		for (const m of st.messages) {
 			if (ended) await executor.upsertMessage(m.channelId, m.messageId, ended.payload, { repost: false, buttons: ended.buttons }).catch(() => null);
 			if (s.config.endAction === 'delete') await executor.deleteMessage(m.channelId, m.messageId).catch(() => null);
@@ -434,6 +470,92 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			await notify(s, 'clip', c);
 			await record(system, 'stream.clip', s, { title: c.title, url: c.url });
 		}
+	}
+
+	// A live told by a phone or a person: same message as a detected one, closed by hand or after a while
+	async function startManual(id, { title, by }) {
+		if (starting.has(id)) return false;
+		starting.add(id);
+		try {
+			const s = await getOrThrow(id);
+			if (s.state.live) return false;
+			await liveStarted(s, { id: `signal:${now()}`, title: title || `En live sur ${PLATFORMS[s.platform]}`, game: '', viewers: '', url: channelUrl(s.platform, s.channel), startedAt: now(), manual: true, by });
+			return true;
+		}
+		finally {
+			starting.delete(id);
+		}
+	}
+
+	const manualStart = s => Number(/^signal:(\d+)$/.exec(s.state.liveId ?? '')?.[1] ?? 0);
+
+	async function tiktokSubscriptions() {
+		return (await Promise.all((await q.all.all()).map(toSubscription))).filter(s => s.platform === 'tiktok' && s.enabled && s.config.lives);
+	}
+
+	const canSignal = actor => actor.can('notifications.manage') || actor.can('notifications.signal');
+
+	// TikTok accounts this person can announce: all of them for the staff, their own for a streamer
+	async function announceable(actor) {
+		const all = await tiktokSubscriptions();
+		return canSignal(actor) ? all : all.filter(s => s.config.liveRole.userId === actor.id);
+	}
+
+	// The account meant by /live: the one given, else the person's own, else the only one there is.
+	// The same account followed twice (other channels) goes together
+	function pickAccount(actor, list, channel) {
+		const wanted = channel ? String(channel).trim().replace(/^@/, '').toLowerCase() : null;
+		const own = list.filter(s => s.config.liveRole.userId === actor.id);
+		const pool = wanted ? list.filter(s => s.channel === wanted) : own.length ? own : list;
+		const channels = new Set(pool.map(s => s.channel));
+		if (channels.size > 1) throw new ValidationError(`Précise le compte : ${[...channels].slice(0, 10).map(c => `@${c}`).join(', ')}.`);
+		return pool;
+	}
+
+	async function readSignal(actor, text) {
+		const flat = plain(text);
+		if (wordAt(flat, 'live') < 0 && wordAt(flat, 'direct') < 0) return { result: 'other' };
+		// The streamer comes first in the sentence; the title can name somebody else
+		const found = (await tiktokSubscriptions())
+			.map(s => ({ s, at: Math.min(...[s.channel, s.displayName, s.config.signalName].map(n => wordAt(flat, n)).filter(i => i >= 0)) }))
+			.filter(x => Number.isFinite(x.at)).sort((a, b) => a.at - b.at);
+		if (!found.length) return { result: 'unknown' };
+		const { channel } = found[0].s;
+		const title = signalTitle(text);
+		let result = null;
+		let failure = null;
+		for (const { s } of found.filter(x => x.s.channel === channel)) {
+			if (s.state.live || now() - manualStart(s) < SIGNAL_REPEAT) {result ??= 'already';}
+			else if (!passesWords(s.config, text)) {result ??= 'filtered';}
+			else {
+				try {
+					if (await startManual(s.id, { title, by: actor })) result = 'announced';
+					else result ??= 'already';
+				}
+				catch (error) {
+					if (!(error instanceof ValidationError)) throw error;
+					failure = error;
+				}
+			}
+		}
+		if (failure && result !== 'announced') return { result: 'failed', channel };
+		return { result, channel };
+	}
+
+	// A platform nobody can read any more was silent for days: the staff is told once per outage
+	async function watchPlatforms(outcome) {
+		const saved = await settings.get(DOWN_KEY, {});
+		const next = { ...saved };
+		for (const [platform, r] of outcome) {
+			if (r.ok) delete next[platform];
+			else if (!next[platform]) next[platform] = { since: now(), told: false };
+		}
+		for (const [platform, d] of Object.entries(next)) {
+			if (d.told || now() - d.since < DOWN_AFTER) continue;
+			next[platform] = { ...d, told: true };
+			await tell?.({ type: 'stream_down', title: `${PLATFORMS[platform]} ne répond plus au bot`, body: `Les annonces automatiques sont à l’arrêt. ${outcome.get(platform)?.error ?? ''}`.trim(), url: '/streams' });
+		}
+		if (JSON.stringify(next) !== JSON.stringify(saved)) await settings.set(DOWN_KEY, next);
 	}
 
 	async function validate(actor, input, current) {
@@ -506,6 +628,42 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			return { sent: messages.length, total: targetsOf(s, kind).length };
 		},
 
+		// Text of a notification of the TikTok app, sent by a phone. What was read is kept for the panel, except a
+		// text that has nothing to do with a live (it could be a private message)
+		async signal(actor, input) {
+			if (!canSignal(actor)) throw new ForbiddenError('Permission manquante : notifications.signal');
+			const text = oneLine(input, 500);
+			if (!text) throw new ValidationError('Le texte de la notification est vide.');
+			const read = await readSignal(actor, text);
+			const list = await settings.get(SIGNALS_KEY, []);
+			await settings.set(SIGNALS_KEY, [{ at: now(), text: read.result === 'other' ? null : text.slice(0, 200), result: read.result, channel: read.channel ?? null }, ...list].slice(0, SIGNALS_KEPT));
+			return read;
+		},
+		signals: async () => settings.get(SIGNALS_KEY, []),
+
+		accounts: async actor => [...new Map((await announceable(actor)).map(s => [s.channel, { channel: s.channel, name: s.displayName, live: s.state.live }])).values()],
+
+		async goLive(actor, { channel = null, title = '' } = {}) {
+			const list = pickAccount(actor, await announceable(actor), channel);
+			if (!list.length) throw new ValidationError(channel ? 'Ce compte TikTok n’est pas suivi, ou il n’est pas à toi.' : 'Aucun compte TikTok n’est relié à ton Discord : demande au staff de l’ajouter dans la page Streams du panel.');
+			if (list.every(s => s.state.live)) throw new ValidationError('Ce live est déjà annoncé.');
+			if (!canSignal(actor) && list.some(s => now() - manualStart(s) < MANUAL_REPEAT)) throw new ValidationError('Ton dernier live a été annoncé il y a moins de 10 minutes. Réessaie un peu plus tard.');
+			let announced = 0;
+			for (const s of list) if (await startManual(s.id, { title: oneLine(title, 200), by: actor })) announced++;
+			if (!announced) throw new ValidationError('Ce live est déjà annoncé.');
+			return { channel: list[0].channel, name: list[0].displayName, hours: list[0].config.manualHours };
+		},
+
+		async endLive(actor, { channel = null } = {}) {
+			const list = pickAccount(actor, (await announceable(actor)).filter(s => s.state.live && s.state.data.manual), channel);
+			if (!list.length) throw new ValidationError('Aucun live annoncé à terminer.');
+			for (const s of list) {
+				await liveEnded(s);
+				await record(actor, 'stream.end', s, { title: s.state.title });
+			}
+			return { channel: list[0].channel, name: list[0].displayName };
+		},
+
 		// Keys are never sent back: only whether they are set
 		async credentials() {
 			const c = await credentials();
@@ -536,7 +694,12 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 
 		// Every minute: Twitch and Kick in batches, TikTok account by account; YouTube and Twitch clips every 5 minutes per channel
 		async tick() {
-			const subs = (await Promise.all((await q.all.all()).map(toSubscription))).filter(s => s.enabled);
+			const every = await Promise.all((await q.all.all()).map(toSubscription));
+			for (const s of every) if (s.state.live && s.state.data.manual && now() >= s.state.data.until) await liveEnded(s, { guessed: true });
+			const subs = every.filter(s => s.enabled);
+			// Platforms asked during this check -> { ok: at least one answer, error }
+			const outcome = new Map();
+			const saw = (platform, error = null) => outcome.set(platform, { ok: !error || Boolean(outcome.get(platform)?.ok), error });
 			const c = await credentials();
 			for (const [platform, check, pair] of [['twitch', twitchLive, c.twitch], ['kick', kickLive, c.kick]]) {
 				const list = subs.filter(s => s.platform === platform);
@@ -547,6 +710,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 				}
 				try {
 					const live = await check({ fetchImpl, token, ...pair }, [...new Set(list.map(s => s.channel))]);
+					saw(platform);
 					for (const s of list) {
 						await handleLive(s, live.get(s.channel) ?? null);
 						await setState(s.id, { checked_at: now(), error: null });
@@ -554,6 +718,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 				}
 				catch (error) {
 					logger.warn(`${platform} check failed:`, error.message);
+					saw(platform, error.message);
 					for (const s of list) await setState(s.id, { checked_at: now(), error: error.message });
 				}
 			}
@@ -576,15 +741,33 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			// The same account followed twice (other channels, other messages) is asked once
 			const tiktok = new Map();
 			for (const s of subs.filter(x => x.platform === 'tiktok')) {
-				try {
-					if (!tiktok.has(s.channel)) tiktok.set(s.channel, await tiktokLive({ fetchImpl }, s.channel));
-					await handleLive(s, tiktok.get(s.channel));
-					await setState(s.id, { checked_at: now(), error: null });
+				// Told by hand: TikTok is not asked, the live would be closed or announced a second time
+				if (s.state.live && s.state.data.manual) continue;
+				if (!tiktok.has(s.channel)) {
+					const retry = tiktokRetry.get(s.channel);
+					if (retry && now() < retry.at) continue;
+					try {
+						tiktok.set(s.channel, { live: await tiktokLive({ fetchImpl }, s.channel) });
+						tiktokRetry.delete(s.channel);
+						saw('tiktok');
+					}
+					catch (error) {
+						const failures = (retry?.failures ?? 0) + 1;
+						tiktokRetry.set(s.channel, { failures, at: now() + Math.min(RETRY_MAX, 60_000 * 2 ** (failures - 1)) });
+						tiktok.set(s.channel, { error: error.message });
+						saw('tiktok', error.message);
+					}
 				}
-				catch (error) {
-					await setState(s.id, { checked_at: now(), error: error.message });
+				const { live, error } = tiktok.get(s.channel);
+				try {
+					if (!error && !starting.has(s.id)) await handleLive(s, live);
+					await setState(s.id, { checked_at: now(), error: error ?? null });
+				}
+				catch (failure) {
+					await setState(s.id, { checked_at: now(), error: failure.message });
 				}
 			}
+			await watchPlatforms(outcome).catch(error => logger.warn('Stream outage watch failed:', error.message));
 			for (const s of subs.filter(x => x.platform === 'youtube')) {
 				const row = await q.state.get(s.id);
 				if (row?.videos_checked_at && now() - row.videos_checked_at < YOUTUBE_EVERY) continue;
