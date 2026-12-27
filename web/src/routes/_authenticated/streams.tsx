@@ -51,7 +51,7 @@ type Subscription = {
 }
 type Signal = { at: number; text: string | null; result: 'announced' | 'already' | 'filtered' | 'unknown' | 'failed' | 'other' | 'untitled' | 'ended' | 'offline' | 'waiting' | 'covered' | 'test'; channel: string | null }
 type Euler = { hasKey: boolean; max: number | null; error: string | null; syncedAt: number | null; accounts: { channel: string; active: boolean; lastLiveAt: number | null; needsMember: boolean }[] }
-type Tiklive = { hasKey: boolean; limit: number | null; error: string | null; checkedAt: number | null; every: number; accounts: { channel: string; live: boolean }[] }
+type Tiklive = { hasKey: boolean; limit: number | null; error: string | null; checkedAt: number | null; every: number; accounts: { channel: string; live: boolean; error: string | null; euler: boolean }[] }
 type History = { id: number; subscriptionId: number; displayName: string; platform: Platform; kind: 'live' | 'video' | 'short' | 'end' | 'test'; title: string | null; url: string | null; channels: number; at: number }
 type Credentials = { twitch: { clientId: string; hasSecret: boolean }; kick: { clientId: string; hasSecret: boolean }; youtube: { hasApiKey: boolean } }
 type Data = { subscriptions: Subscription[]; history: History[]; credentials: Credentials; defaults: Record<Platform, Payloads>; guilds: AnnouncementTargetsPayload; signals: Signal[]; signalUrl: string; euler: Euler; tiklive: Tiklive }
@@ -257,7 +257,7 @@ function TikliveSetup({ tiklive }: { tiklive: Tiklive }) {
         <>
           <ul className='divide-y rounded-md border'>
             {tiklive.accounts.map((a) => (
-              <li key={a.channel} className='flex items-center gap-2 px-3 py-2'><span className='min-w-0 flex-1 truncate'>@{a.channel}</span><Pill tone={a.live ? 'danger' : 'neutral'}>{a.live ? 'En live' : 'Hors ligne'}</Pill></li>
+              <li key={a.channel} className='flex flex-wrap items-center gap-2 px-3 py-2'><span className='min-w-0 flex-1 truncate'>@{a.channel}</span>{a.error && <Pill tone='warning'>{a.euler ? 'Suivi par Euler Stream' : 'Non suivi'}</Pill>}<Pill tone={a.live ? 'danger' : 'neutral'}>{a.live ? 'En live' : 'Hors ligne'}</Pill>{a.error && <span className='basis-full text-xs text-muted-foreground'>{a.error}</span>}</li>
             ))}
           </ul>
           <p className='text-xs text-muted-foreground'>Chaque compte est vérifié toutes les {minutes} min environ{tiklive.limit ? `, pour rester sous les ${tiklive.limit.toLocaleString('fr-FR')} requêtes par jour de ton offre` : ''}.{tiklive.checkedAt ? ` Dernière vérification ${ago(tiklive.checkedAt)}.` : ''}</p>

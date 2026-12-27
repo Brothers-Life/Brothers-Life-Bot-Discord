@@ -742,6 +742,16 @@ test('tiklive: title and hashtags filter the lives, the message follows and clos
 	assert.equal(executor.announcements.length, 1);
 	assert.equal((await streams.tiklive()).accounts.find(a => a.channel === 'streameur').live, true);
 
+	// "found: false" is also answered for real accounts: told for this account only, and not the end of its live
+	world.tiklive.live.streameur = { found: false };
+	await next();
+	const unread = await streams.tiklive();
+	assert.equal(unread.error, null);
+	assert.match(unread.accounts.find(a => a.channel === 'streameur').error, /pas à lire/);
+	assert.equal(unread.accounts.find(a => a.channel === 'autre').error, null);
+	assert.equal((await streams.get(sub.id)).state.live, true);
+	world.tiklive.live = { streameur: live, autre: { ...live, roomId: '2', title: 'Un autre jeu', hashtags: [] } };
+
 	// An answer that fails is not the end of the live
 	Object.assign(world.tiklive, { status: 502, error: 'upstream_unavailable' });
 	await next();

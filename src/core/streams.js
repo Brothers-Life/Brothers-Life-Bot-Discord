@@ -558,15 +558,19 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 		if (!due.length) return answers;
 		const client = createTikliveClient({ fetchImpl, apiKey });
 		let failed = null;
+		const accounts = Object.fromEntries(Object.entries(state.accounts ?? {}).filter(([channel]) => channels.includes(channel)));
 		for (const channel of due) {
 			try {
 				const { live, limit } = await client.live(channel);
 				if (limit) state.limit = limit;
 				answers.set(channel, live);
+				accounts[channel] = { error: null, at: now() };
 				tiklive.set(channel, { next: now() + every, freshUntil: now() + 3 * every, error: null });
 			}
 			catch (error) {
-				failed = error.message;
+				if (!error.unread) failed = error.message;
+				if (accounts[channel]?.error !== error.message) logger.warn(`TikLive, @${channel}: ${error.message}`, error.answer ? JSON.stringify(error.answer) : '');
+				accounts[channel] = { error: error.message, at: now(), answer: error.answer ?? null };
 				tiklive.set(channel, { next: now() + every, freshUntil: tiklive.get(channel)?.freshUntil ?? 0, error: error.message });
 				if (![401, 429].includes(error.status)) continue;
 				// The key itself is refused or has no request left: the same for every account
@@ -575,7 +579,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 				break;
 			}
 		}
-		await settings.set(TIKLIVE_KEY, { limit: state.limit, error: failed, checkedAt: now() });
+		await settings.set(TIKLIVE_KEY, { limit: state.limit, error: failed, checkedAt: now(), accounts });
 		return answers;
 	}
 
@@ -905,9 +909,9 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 		},
 
 		async tiklive() {
-			const [state, c, subs] = [await tikliveState(), await credentials(), await tiktokSubscriptions()];
+			const [state, c, subs, { alerts }] = [await tikliveState(), await credentials(), await tiktokSubscriptions(), await eulerState()];
 			const channels = [...new Set(subs.map(s => s.channel))];
-			return { hasKey: Boolean(c.tikliveKey), ...state, every: tikliveEvery(state.limit, channels.length), accounts: channels.map(channel => ({ channel, live: subs.some(s => s.channel === channel && s.state.live) })) };
+			return { hasKey: Boolean(c.tikliveKey), ...state, every: tikliveEvery(state.limit, channels.length), accounts: channels.map(channel => ({ channel, live: subs.some(s => s.channel === channel && s.state.live), error: state.accounts?.[channel]?.error ?? null, euler: Boolean(c.eulerKey && alerts[channel]) })) };
 		},
 
 		// Asks Euler to send a test: it must come back to the panel within a few seconds

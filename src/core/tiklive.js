@@ -34,7 +34,13 @@ export function createTikliveClient({ fetchImpl, apiKey }) {
 		// -> { live: null when offline, limit: requests a day when told }
 		async live(username) {
 			const { data, limit } = await call(`/v1/live/${encodeURIComponent(username)}`);
-			if (data.found === false) throw new ValidationError('Compte TikTok introuvable.');
+			// Also answered for accounts that do exist (seen on 2026-12-27): it only means that TikLive could not read it
+			if (data.found === false && data.isLive !== true) {
+				const error = new ValidationError('TikLive n’arrive pas à lire ce compte.');
+				error.unread = true;
+				error.answer = { found: data.found, isLive: data.isLive, keys: Object.keys(data).filter(k => ![null, undefined, ''].includes(data[k])).slice(0, 20) };
+				throw error;
+			}
 			if (typeof data.isLive !== 'boolean') throw new ValidationError('TikLive a donné une réponse inattendue (nouvel essai dans quelques minutes).');
 			if (!data.isLive) return { live: null, limit };
 			return {
