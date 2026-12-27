@@ -576,22 +576,35 @@ test('euler: one alert per account, a signed webhook announces, the end closes, 
 	assert.equal(world.tiktokCalls, 0, 'TikTok itself is not asked any more');
 	assert.equal((await streams.get(brl.id)).state.error, null);
 
-	const hook = (channel, data) => streams.eulerHook(channel, JSON.stringify(data), signed(JSON.stringify(data)));
+	const send = (channel, body) => streams.eulerHook(channel, JSON.stringify(body), signed(JSON.stringify(body)));
+	const hook = (channel, room = {}, label = 'online') => send(channel, {
+		metadata: {}, newState: label === 'online' ? 1 : 2, newStateLabel: label, previousState: 0, previousStateLabel: 'unknown',
+		data: { unique_id: channel, room_info: room, user: { unique_id: channel, nickname: 'Brothers' } },
+	});
 	assert.equal(await streams.eulerHook('brl.officiel', '{}', 'a'.repeat(64)), false, 'bad signature');
 	await streams.testEuler(owner, 'brl.officiel');
-	assert.equal(await hook('brl.officiel', { creator: { unique_id: 'brl.officiel' } }), true);
+	assert.equal(await hook('brl.officiel'), true);
 	assert.equal((await streams.signals())[0].result, 'test');
-	assert.equal(executor.announcements.length, 0);
+	// An alert just made sends the current state; a second test talks about the account Euler uses as an example
+	await hook('brl.officiel', {}, 'offline');
+	assert.equal((await streams.signals())[0].result, 'offline');
+	await send('brl.officiel', { newState: 1, newStateLabel: 'online', data: { unique_id: 'an_example' } });
+	assert.equal((await streams.signals())[0].result, 'test');
+	for (const body of [{}, { newStateLabel: 'unknown' }, { data: { room_info: { title: 'Live' } } }]) {
+		await send('brl.officiel', body);
+		assert.equal((await streams.signals())[0].result, 'other');
+	}
+	assert.equal(executor.announcements.length, 0, 'only a clear "online" is announced');
 
-	await hook('brl.officiel', { event: 'live', room_info: { title: 'Soirée RP', user_count: 12, owner: { nickname: 'Brothers' }, cover: { url_list: ['https://img/x.jpg'] } } });
-	await hook('brl.officiel', { event: 'live', room_info: { title: 'Soirée RP' } });
+	await hook('brl.officiel', { title: 'Soirée RP', user_count: 12, cover: { url_list: ['https://img/x.jpg'] } });
+	await hook('brl.officiel', { title: 'Soirée RP' });
 	assert.equal(executor.announcements.length, 1);
 	const { embed } = executor.announcements[0].payload;
 	assert.equal(embed.title, 'Soirée RP');
 	assert.equal(embed.imageUrl, 'https://img/x.jpg');
 	assert.equal(embed.fields[0].value, '12');
 
-	await hook('filtre', {});
+	await hook('filtre');
 	assert.equal((await streams.signals())[0].result, 'untitled');
 	await hook('filtre', { title: 'autre' });
 	assert.equal((await streams.signals())[0].result, 'filtered');
@@ -606,7 +619,8 @@ test('euler: one alert per account, a signed webhook announces, the end closes, 
 	advance(6 * 60_000);
 	await streams.tick();
 	assert.equal((await streams.get(brl.id)).state.live, false);
-	await hook('filtre', { event_type: 'live_end' });
+	await hook('filtre', {}, 'offline');
+	assert.equal((await streams.signals())[0].result, 'ended');
 	assert.equal((await streams.list()).some(s => s.state.live), false);
 
 	await streams.remove(owner, brl.id);

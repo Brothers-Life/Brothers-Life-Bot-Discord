@@ -68,7 +68,9 @@ function find(root, keys, accept) {
 	return null;
 }
 
-// What a webhook says of the live. Its fields are not documented: they are looked for, and may be missing
+// What a webhook says of the account. Seen for real: { newState: 1, newStateLabel: 'online', previousState…, data: {
+// unique_id, room_info, user } }. An alert just made sends the current state too, "offline" included: only a clear
+// "online" is a live. The title is deprecated at Euler and may be missing. Its test talks about another account
 export function readWebhook(body) {
 	let data;
 	try {
@@ -78,12 +80,13 @@ export function readWebhook(body) {
 		data = null;
 	}
 	const text = v => typeof v === 'string' && Boolean(v.trim());
-	const kind = String(find(data, ['event', 'event_type', 'eventType', 'type', 'action'], text) ?? '');
+	const state = String(data?.newStateLabel ?? { 1: 'online', 2: 'offline' }[data?.newState] ?? '').trim().toLowerCase();
 	const link = v => typeof v === 'string' && v.startsWith('https://');
 	const cover = find(data, ['cover', 'room_cover'], v => v && typeof v === 'object');
 	return {
-		ended: /(^|[^a-z])(end|ended|offline|stop|stopped)([^a-z]|$)/i.test(kind.replace(/([a-z])([A-Z])/g, '$1_$2')),
-		test: /(^|[^a-z])test([^a-z]|$)/i.test(kind) || find(data, ['test', 'is_test'], v => v === true) === true,
+		online: state === 'online',
+		ended: state === 'offline',
+		account: text(data?.data?.unique_id) ? data.data.unique_id.trim().toLowerCase() : null,
 		title: String(find(data, ['title'], text) ?? '').replace(/\s+/g, ' ').trim().slice(0, 200),
 		viewers: find(data, ['user_count', 'viewer_count', 'current_viewers'], v => Number.isFinite(v) && v >= 0),
 		name: find(data, ['nickname', 'alert_creator_nickname'], text),

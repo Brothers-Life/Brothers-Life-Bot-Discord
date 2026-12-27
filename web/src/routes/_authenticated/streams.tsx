@@ -49,7 +49,7 @@ type Subscription = {
   id: number; platform: Platform; channel: string; displayName: string; targets: AnnouncementTarget[]; payloads: Payloads; config: Config; enabled: boolean
   state: { live: boolean; title: string | null; game: string | null; peakViewers: number; startedAt: number | null; lastVideoAt: number | null; checkedAt: number | null; error: string | null; data: { manual?: boolean } }
 }
-type Signal = { at: number; text: string | null; result: 'announced' | 'already' | 'filtered' | 'unknown' | 'failed' | 'other' | 'untitled' | 'ended' | 'test'; channel: string | null }
+type Signal = { at: number; text: string | null; result: 'announced' | 'already' | 'filtered' | 'unknown' | 'failed' | 'other' | 'untitled' | 'ended' | 'offline' | 'test'; channel: string | null }
 type Euler = { hasKey: boolean; max: number | null; error: string | null; syncedAt: number | null; accounts: { channel: string; active: boolean; lastLiveAt: number | null }[] }
 type History = { id: number; subscriptionId: number; displayName: string; platform: Platform; kind: 'live' | 'video' | 'short' | 'end' | 'test'; title: string | null; url: string | null; channels: number; at: number }
 type Credentials = { twitch: { clientId: string; hasSecret: boolean }; kick: { clientId: string; hasSecret: boolean }; youtube: { hasApiKey: boolean } }
@@ -216,6 +216,7 @@ const SIGNAL: Record<Signal['result'], { label: string; tone: 'success' | 'warni
   other: { label: 'Pas une annonce de live', tone: 'neutral' },
   untitled: { label: 'Titre inconnu, filtre de mots actif', tone: 'warning' },
   ended: { label: 'Fin de live', tone: 'neutral' },
+  offline: { label: 'Pas en live', tone: 'neutral' },
   test: { label: 'Test bien reçu', tone: 'success' },
 }
 

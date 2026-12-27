@@ -759,14 +759,16 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			await settings.set(EULER_SAMPLE_KEY, { at: now(), channel, body: body.slice(0, 6000) });
 			const followed = (await tiktokSubscriptions()).filter(s => s.channel === channel);
 			let result = followed.length ? null : 'unknown';
-			if (live.test || now() < (eulerTests.get(channel) ?? 0)) {
+			if ((live.account && live.account !== channel) || now() < (eulerTests.get(channel) ?? 0)) {
 				eulerTests.delete(channel);
 				result = 'test';
 			}
 			else if (live.ended) {
-				for (const s of followed) if (s.state.live && s.state.data.manual) await liveEnded(s);
-				result ??= 'ended';
+				const open = followed.filter(s => s.state.live && s.state.data.manual);
+				for (const s of open) await liveEnded(s);
+				result ??= open.length ? 'ended' : 'offline';
 			}
+			else if (!live.online) {result ??= 'other';}
 			else {
 				for (const s of followed) {
 					let step = 'announced';
