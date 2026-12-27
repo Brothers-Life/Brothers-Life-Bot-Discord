@@ -39,7 +39,7 @@ type Config = {
   lives: boolean; videos: boolean; shorts: boolean; requireWords: string[]; excludeWords: string[]; endAction: 'edit' | 'delete' | 'none'; watchButton: boolean; refresh: boolean
   liveRole: { userId: string | null; roleByGuild: Record<string, string> }
   // TikTok: name in the phone notification, hours before a live announced by hand is closed
-  signalName: string; manualHours: number
+  signalName: string; manualHours: number; untitled: boolean
   // null = same channels as the lives
   videoTargets: AnnouncementTarget[] | null; clipTargets: AnnouncementTarget[] | null
 }
@@ -49,10 +49,11 @@ type Subscription = {
   id: number; platform: Platform; channel: string; displayName: string; targets: AnnouncementTarget[]; payloads: Payloads; config: Config; enabled: boolean
   state: { live: boolean; title: string | null; game: string | null; peakViewers: number; startedAt: number | null; lastVideoAt: number | null; checkedAt: number | null; error: string | null; data: { manual?: boolean } }
 }
-type Signal = { at: number; text: string | null; result: 'announced' | 'already' | 'filtered' | 'unknown' | 'failed' | 'other'; channel: string | null }
+type Signal = { at: number; text: string | null; result: 'announced' | 'already' | 'filtered' | 'unknown' | 'failed' | 'other' | 'untitled' | 'ended' | 'test'; channel: string | null }
+type Euler = { hasKey: boolean; max: number | null; error: string | null; syncedAt: number | null; accounts: { channel: string; active: boolean; lastLiveAt: number | null }[] }
 type History = { id: number; subscriptionId: number; displayName: string; platform: Platform; kind: 'live' | 'video' | 'short' | 'end' | 'test'; title: string | null; url: string | null; channels: number; at: number }
 type Credentials = { twitch: { clientId: string; hasSecret: boolean }; kick: { clientId: string; hasSecret: boolean }; youtube: { hasApiKey: boolean } }
-type Data = { subscriptions: Subscription[]; history: History[]; credentials: Credentials; defaults: Record<Platform, Payloads>; guilds: AnnouncementTargetsPayload; signals: Signal[]; signalUrl: string }
+type Data = { subscriptions: Subscription[]; history: History[]; credentials: Credentials; defaults: Record<Platform, Payloads>; guilds: AnnouncementTargetsPayload; signals: Signal[]; signalUrl: string; euler: Euler }
 
 const PLATFORM: Record<Platform, { label: string; color: string; hint: string }> = {
   twitch: { label: 'Twitch', color: '#9146ff', hint: 'Nom de la chaîne (twitch.tv/…)' },
@@ -71,7 +72,7 @@ const announced = (s: Pick<Subscription, 'targets' | 'config' | 'platform'>) => 
 const salonCount = (s: Subscription) => new Set(announced(s).flatMap((k) => targetsOf(s, k).map((t) => t.channelId))).size
 const withEmbed = (p: Payload): Payload => ({ ...p, embed: { ...EMPTY_EMBED, ...p.embed } })
 
-const EMPTY_CONFIG: Config = { lives: true, videos: true, shorts: false, requireWords: [], excludeWords: [], endAction: 'edit', watchButton: true, refresh: true, liveRole: { userId: null, roleByGuild: {} }, signalName: '', manualHours: 4, videoTargets: null, clipTargets: null }
+const EMPTY_CONFIG: Config = { lives: true, videos: true, shorts: false, requireWords: [], excludeWords: [], endAction: 'edit', watchButton: true, refresh: true, liveRole: { userId: null, roleByGuild: {} }, signalName: '', manualHours: 4, untitled: false, videoTargets: null, clipTargets: null }
 
 function PlatformBadge({ platform }: { platform: Platform }) {
   return <span className='rounded px-1.5 py-0.5 text-xs font-semibold text-white' style={{ background: PLATFORM[platform].color, color: platform === 'kick' ? '#000' : '#fff' }}>{PLATFORM[platform].label}</span>
@@ -176,7 +177,7 @@ function StreamsPage() {
                 )}
               </Section>
 
-              {manage && data.subscriptions.some((s) => s.platform === 'tiktok') && <TiktokRelay signals={data.signals} url={data.signalUrl} />}
+              {manage && data.subscriptions.some((s) => s.platform === 'tiktok') && <TiktokRelay signals={data.signals} url={data.signalUrl} euler={data.euler} />}
 
               {manage && <CredentialsSection key={JSON.stringify(data.credentials)} credentials={data.credentials} />}
 
@@ -213,22 +214,76 @@ const SIGNAL: Record<Signal['result'], { label: string; tone: 'success' | 'warni
   unknown: { label: 'Aucun compte reconnu', tone: 'warning' },
   failed: { label: 'Envoi refusé par Discord', tone: 'danger' },
   other: { label: 'Pas une annonce de live', tone: 'neutral' },
+  untitled: { label: 'Titre inconnu, filtre de mots actif', tone: 'warning' },
+  ended: { label: 'Fin de live', tone: 'neutral' },
+  test: { label: 'Test bien reçu', tone: 'success' },
 }
 
-// TikTok no longer tells the bot who is live: a phone passes on the notifications of the app, or somebody uses /live
-function TiktokRelay({ signals, url }: { signals: Signal[]; url: string }) {
+// Euler Stream, an outside service with a free plan, calls the panel when an account goes live
+function EulerSetup({ euler }: { euler: Euler }) {
+  const qc = useQueryClient()
+  const [key, setKey] = useState('')
+  const { confirm, dialog } = useConfirm()
+  const refresh = () => qc.invalidateQueries({ queryKey: ['streams'] })
+  const save = useMutation({
+    mutationFn: (eulerKey: string | null) => api('/streams/credentials', { method: 'PUT', body: { eulerKey } }),
+    onSuccess: (_, sent) => { toast.success(sent ? 'Clé acceptée, les alertes se mettent en place' : 'Clé retirée'); setKey(''); void refresh(); if (sent) setTimeout(() => void refresh(), 8000) },
+  })
+  const test = useMutation({
+    mutationFn: (channel: string) => api('/streams/euler/test', { method: 'POST', body: { channel } }),
+    onSuccess: () => { toast.success('Test demandé : il doit apparaître dans les derniers signaux reçus'); setTimeout(() => void refresh(), 3000) },
+  })
+  const active = euler.accounts.filter((a) => a.active).length
+  return (
+    <div className='grid gap-3'>
+      <h3 className='flex flex-wrap items-center gap-2 font-medium'><BellRing className='size-4' /> Automatique et gratuit, avec Euler Stream
+        {euler.hasKey ? <Pill tone={active === euler.accounts.length && !euler.error ? 'success' : 'warning'}>{active} compte{active > 1 ? 's' : ''} surveillé{active > 1 ? 's' : ''} sur {euler.accounts.length}</Pill> : <Pill tone='warning'>À activer</Pill>}
+      </h3>
+      <p className='text-muted-foreground'>Ce service surveille les comptes TikTok et prévient le bot dès qu’un live commence. L’offre gratuite surveille {euler.max ?? 5} comptes.</p>
+      {!euler.hasKey && (
+        <ol className='grid list-decimal gap-1.5 ps-5 text-muted-foreground'>
+          <li>Crée un compte gratuit sur <a href='https://www.eulerstream.com' target='_blank' rel='noreferrer' className='text-foreground underline'>eulerstream.com</a> (offre « Community », 0 $).</li>
+          <li>Dans son tableau de bord, crée une clé d’API et copie-la.</li>
+          <li>Colle-la ici. Le bot s’occupe du reste.</li>
+        </ol>
+      )}
+      <form className='flex flex-wrap items-center gap-2' onSubmit={(e) => { e.preventDefault(); if (key.trim()) save.mutate(key.trim()) }}>
+        <Input type='password' autoComplete='off' className='min-w-0 flex-1 basis-48' value={key} onChange={(e) => setKey(e.target.value)} placeholder={euler.hasKey ? '•••••••• (enregistrée)' : 'Clé d’API Euler Stream'} aria-label='Clé d’API Euler Stream' />
+        <Button type='submit' disabled={!key.trim() || save.isPending}><KeyRound /> {euler.hasKey ? 'Remplacer' : 'Activer'}</Button>
+        {euler.hasKey && <Button type='button' variant='danger-ghost' disabled={save.isPending} onClick={async () => { if (await confirm({ title: 'Retirer la clé Euler Stream ?', desc: 'Les lives TikTok ne seront plus annoncés automatiquement.', confirmText: 'Retirer', destructive: true })) save.mutate(null) }}>Retirer</Button>}
+      </form>
+      {euler.error && <p className='text-xs text-destructive'>{euler.error}</p>}
+      {euler.hasKey && (
+        <ul className='divide-y rounded-md border'>
+          {euler.accounts.map((a) => (
+            <li key={a.channel} className='flex flex-wrap items-center gap-2 px-3 py-2'>
+              <span className='min-w-0 flex-1 truncate'>@{a.channel}</span>
+              {a.lastLiveAt && <span className='text-xs text-muted-foreground'>dernier live {ago(a.lastLiveAt)}</span>}
+              {a.active ? <Button size='sm' variant='outline' disabled={test.isPending} onClick={() => test.mutate(a.channel)}><FlaskConical /> Tester</Button> : <Pill tone='warning'>En attente</Pill>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {dialog}
+    </div>
+  )
+}
+
+// TikTok no longer tells the bot who is live: an outside service, a phone or somebody with /live does
+function TiktokRelay({ signals, url, euler }: { signals: Signal[]; url: string; euler: Euler }) {
   const copy = (text: string) => void navigator.clipboard.writeText(text).then(() => toast.success('Copié'), () => toast.error('Copie impossible'))
   return (
-    <Section title='Lives TikTok : gratuit, par téléphone ou à la main' description='TikTok ne laisse plus les bots voir qui est en live. Un téléphone Android qui reçoit les notifications de TikTok peut prévenir le bot, tout seul.'>
+    <Section title='Lives TikTok' description='TikTok ne laisse plus les bots voir qui est en live : le bot doit être prévenu autrement.'>
       <div className='grid grid-cols-[minmax(0,1fr)] gap-6 p-4 lg:grid-cols-2'>
-        <div className='grid content-start gap-4 text-sm'>
+        <div className='grid min-w-0 content-start gap-5 text-sm'>
+          <EulerSetup euler={euler} />
           <div className='grid gap-1.5'>
             <h3 className='flex items-center gap-2 font-medium'><Radio className='size-4' /> À la main</h3>
             <p className='text-muted-foreground'>Le streamer tape <code>/live debut</code> sur Discord, puis <code>/live fin</code>. Relie d’abord son compte : crayon de la chaîne, onglet « Rôle en live », membre Discord du streamer. Le staff a aussi le bouton « Annoncer le live » ci-dessus.</p>
           </div>
-          <div className='grid gap-1.5'>
-            <h3 className='flex items-center gap-2 font-medium'><Smartphone className='size-4' /> Automatique, avec un téléphone Android</h3>
-            <ol className='grid list-decimal gap-1.5 ps-5 text-muted-foreground'>
+          <details>
+            <summary className='cursor-pointer font-medium'><Smartphone className='me-2 inline size-4' />Sans Euler Stream : avec un téléphone Android</summary>
+            <ol className='mt-2 grid list-decimal gap-1.5 ps-5 text-muted-foreground'>
               <li>Dans TikTok, suis chaque streamer et active ses notifications de LIVE (la cloche de son profil).</li>
               <li>Crée une clé dans la page <Link to='/developer' className='text-foreground underline'>API</Link>, limitée à « Annoncer un live TikTok ».</li>
               <li>Installe MacroDroid et crée une macro. Déclencheur : notification reçue, application TikTok, texte contenant « LIVE ».</li>
@@ -236,15 +291,15 @@ function TiktokRelay({ signals, url }: { signals: Signal[]; url: string }) {
               <li>Ajoute l’en-tête <code>Authorization</code> avec la valeur <code>Bearer</code>, un espace, puis ta clé.</li>
               <li>Retire MacroDroid et TikTok de l’économie de batterie, sinon Android les endort.</li>
             </ol>
-            <div className='flex min-w-0 items-center gap-2'>
+            <div className='mt-2 flex min-w-0 items-center gap-2'>
               <code className='min-w-0 flex-1 truncate rounded bg-muted px-2 py-1.5 text-xs'>{url}</code>
               <Button size='sm' variant='outline' onClick={() => copy(url)}>Copier</Button>
             </div>
-          </div>
+          </details>
         </div>
         <div className='grid min-w-0 content-start gap-2 text-sm'>
-          <h3 className='font-medium'>Dernières notifications reçues</h3>
-          {!signals.length ? <EmptyState title='Rien reçu pour l’instant'>La première notification envoyée par le téléphone s’affichera ici, avec ce que le bot en a compris.</EmptyState> : (
+          <h3 className='font-medium'>Derniers signaux reçus</h3>
+          {!signals.length ? <EmptyState title='Rien reçu pour l’instant'>Le premier live signalé s’affichera ici, avec ce que le bot en a fait.</EmptyState> : (
             <ul className='divide-y rounded-md border'>
               {signals.map((s) => (
                 <li key={s.at} className='grid gap-1 px-3 py-2'>
@@ -254,7 +309,7 @@ function TiktokRelay({ signals, url }: { signals: Signal[]; url: string }) {
               ))}
             </ul>
           )}
-          <p className='text-xs text-muted-foreground'>« Aucun compte reconnu » : recopie le nom vu dans la notification dans la fiche de la chaîne. « Bloqué par le filtre » : la notification ne contient pas le mot demandé (par exemple #brotherslife) ; retire le filtre de cette chaîne pour annoncer tous ses lives.</p>
+          <p className='text-xs text-muted-foreground'>« Aucun compte reconnu » : recopie le nom vu dans la notification dans la fiche de la chaîne. « Bloqué par le filtre » : le titre ne contient pas le mot demandé (par exemple #brotherslife). « Titre inconnu » : le titre n’a pas été donné ; coche « Annoncer même sans connaître le titre » dans la fiche de la chaîne pour l’annoncer quand même.</p>
         </div>
       </div>
     </Section>
@@ -445,6 +500,7 @@ function SubscriptionDialog({ initial, guilds, defaults, onClose }: { initial: P
               </div>
             )}
             <div className='flex flex-wrap gap-6'>
+              {platform === 'tiktok' && <label className='flex items-center gap-2 text-sm'><Switch checked={config.untitled} onCheckedChange={(v) => set({ untitled: v })} /> Annoncer même sans connaître le titre (avec un filtre de mots)</label>}
               <label className='flex items-center gap-2 text-sm'><Switch checked={config.lives} onCheckedChange={(v) => set({ lives: v })} /> Annoncer les lives</label>
               {youtube && <label className='flex items-center gap-2 text-sm'><Switch checked={config.videos} onCheckedChange={(v) => set({ videos: v })} /> Nouvelles vidéos</label>}
               {clips && <label className='flex items-center gap-2 text-sm'><Switch checked={config.shorts} onCheckedChange={(v) => set({ shorts: v })} /> {youtube ? 'Shorts' : 'Clips'}</label>}

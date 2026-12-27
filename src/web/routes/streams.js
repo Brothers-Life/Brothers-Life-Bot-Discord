@@ -26,6 +26,7 @@ export function registerStreamRoutes(app, { core }) {
 			credentials: await streams.credentials(),
 			// Last notifications sent by the phone relay, and the address it writes to
 			signals: await streams.signals(),
+			euler: await streams.euler(),
 			signalUrl: `${config.WEB_PUBLIC_URL ?? ''}/api/streams/signal`,
 			// Default messages per platform (new channel, « message par défaut » of the editor)
 			defaults: streamDefaults(),
@@ -54,11 +55,30 @@ export function registerStreamRoutes(app, { core }) {
 	}, async (request) => streams.test(request.actor, request.params.id, request.query.kind));
 	// Phone relay: the text of a TikTok notification as it is, in plain text (nothing to escape on the phone)
 	app.post('/api/streams/signal', { config: { permission: 'notifications.signal' }, bodyLimit: 8192, schema: { body: { type: 'string', maxLength: 4000 } } }, async request => streams.signal(request.actor, request.body));
+	app.post('/api/streams/euler/test', { config: { permission: 'notifications.manage' }, schema: { body: { type: 'object', required: ['channel'], properties: { channel: { type: 'string', maxLength: 100 } } } } }, async request => streams.testEuler(request.actor, request.body.channel));
 	const account = { type: 'object', required: ['channel'], properties: { channel: { type: 'string', maxLength: 100 }, title: { type: 'string', maxLength: 200 } } };
 	app.post('/api/streams/live', { config: { permission: 'notifications.manage' }, schema: { body: account } }, async request => streams.goLive(request.actor, request.body));
 	app.delete('/api/streams/live', { config: { permission: 'notifications.manage' }, schema: { body: account } }, async request => streams.endLive(request.actor, request.body));
 	app.put('/api/streams/credentials', {
 		config: { permission: 'notifications.manage' },
-		schema: { body: { type: 'object', properties: { twitch: { type: ['object', 'null'] }, kick: { type: ['object', 'null'] }, youtubeApiKey: { type: ['string', 'null'], maxLength: 200 } } } },
+		schema: { body: { type: 'object', properties: { twitch: { type: ['object', 'null'] }, kick: { type: ['object', 'null'] }, youtubeApiKey: { type: ['string', 'null'], maxLength: 200 }, eulerKey: { type: ['string', 'null'], maxLength: 300 } } } },
 	}, async (request) => streams.setCredentials(request.actor, request.body));
+}
+
+// Webhook of Euler Stream (a TikTok account goes live), outside /api: its signature covers the exact body, kept as text
+export function registerStreamHookRoutes(app, { core }) {
+	app.register(async (scope) => {
+		scope.removeAllContentTypeParsers();
+		scope.addContentTypeParser('*', { parseAs: 'string', bodyLimit: 1024 * 1024 }, (request, raw, done) => done(null, raw));
+		scope.post('/v1/streams/euler/:channel', {
+			config: { rateLimit: { max: 60, timeWindow: '1 minute' } },
+			schema: { params: { type: 'object', properties: { channel: { type: 'string', pattern: '^[a-z0-9_.]{2,24}$' } } } },
+			onRequest: async (request, reply) => {
+				if (!/^[0-9a-f]{64}$/i.test(request.headers['x-webhook-signature'] ?? '')) return reply.code(401).send({ error: 'unauthorized' });
+			},
+		}, async (request, reply) => {
+			const known = await core.streams.eulerHook(request.params.channel, typeof request.body === 'string' ? request.body : '', request.headers['x-webhook-signature']);
+			return known ? { ok: true } : reply.code(401).send({ error: 'unauthorized' });
+		});
+	});
 }

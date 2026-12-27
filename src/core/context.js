@@ -162,7 +162,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 	const takeovers = createTakeovers({ db, network, audit, executor, settings, logger });
 	logs.registerCategory('takeovers', 'Reprises (entreprises, groupes illégaux)');
 	const absences = createAbsences({ db, network, ranks, audit, executor, settings, logger });
-	const streams = createStreams({ db, network, audit, executor, settings, logs, variables, notify: async n => core.notifications?.push(n), fetchImpl, logger });
+	const streams = createStreams({ db, network, audit, executor, settings, logs, variables, notify: async n => core.notifications?.push(n), publicUrl: config.WEB_PUBLIC_URL ?? '', fetchImpl, logger });
 	const feeds = createFeeds({ db, network, audit, executor, logs, variables, fetchImpl, logger });
 	const fivem = createFivem({ db, network, audit, executor, settings, logs, uploads, fetchImpl, logger });
 	stats.addVariables(async () => core.fivem.variables());

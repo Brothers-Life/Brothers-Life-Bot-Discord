@@ -3,6 +3,7 @@ import { ForbiddenError, NotFoundError, ValidationError } from './errors.js';
 import { normalizePayload, normalizeTargets } from './announcements.js';
 import { fillPayload } from './onboarding.js';
 import { filterWords, passesWords } from './wordFilter.js';
+import { createEulerClient, readWebhook, validSignature } from './eulerAlerts.js';
 import { createTokenCache, kickAvatar, kickLive, tiktokLive, tiktokVideos, twitchClips, twitchLive, twitchUsers, twitchVod, youtubeAvatar, youtubeChannelId, youtubeLive, youtubeVideos } from './streamProviders.js';
 
 definePermission('notifications.view', { label: 'Voir les notifications de streams et vidéos', category: 'Communauté' });
@@ -29,6 +30,13 @@ const MANUAL_REPEAT = 10 * 60_000;
 const SIGNALS_KEPT = 10;
 const SIGNALS_KEY = 'streams.signals';
 const DOWN_KEY = 'streams.down';
+// Euler Stream: alerts made by the bot, { alerts: { account: { id, targetId, lastLiveAt } }, max, error, syncedAt }
+const EULER_KEY = 'streams.euler';
+const EULER_SAMPLE_KEY = 'streams.eulerSample';
+const EULER_EVERY = 5 * 60_000;
+const EULER_TEST = 60_000;
+// Euler tells the end by itself: this only closes a live whose end was missed
+const EULER_HOURS = 24;
 const COLORS = { twitch: '#9146ff', youtube: '#ff0000', kick: '#53fc18', tiktok: '#ff0050' };
 export const PLATFORMS = { twitch: 'Twitch', youtube: 'YouTube', kick: 'Kick', tiktok: 'TikTok' };
 // What each platform can announce. `clip` = Twitch clips and YouTube Shorts
@@ -166,6 +174,8 @@ export function normalizeStreamConfig(input = {}) {
 		refresh: input.refresh !== false,
 		// TikTok: name shown by the phone notification when it is not the @account, hours before a live told by hand is closed
 		signalName: oneLine(input.signalName, 100),
+		// Live told without its title while words are required: announced or not
+		untitled: Boolean(input.untitled),
 		manualHours: Math.min(12, Math.max(1, Math.round(Number(input.manualHours)) || 4)),
 		liveRole: { userId: SNOWFLAKE.test(role.userId ?? '') ? role.userId : null, roleByGuild: roles },
 		// null = same channels as the lives
@@ -186,7 +196,7 @@ function durationText(ms) {
 	return h ? `${h} h ${String(minutes % 60).padStart(2, '0')}` : `${minutes} min`;
 }
 
-export function createStreams({ db, network, audit, executor, settings, logs, variables = null, notify: tell = null, fetchImpl = fetch, logger = console, now = Date.now }) {
+export function createStreams({ db, network, audit, executor, settings, logs, variables = null, notify: tell = null, publicUrl = '', fetchImpl = fetch, logger = console, now = Date.now }) {
 	logs.registerCategory('stream', 'Notifications de streams et vidéos');
 	const token = createTokenCache({ fetchImpl, now });
 	const twitchAccounts = new Map();
@@ -196,6 +206,11 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 	const tiktokRetry = new Map();
 	// Subscriptions whose live is being announced by hand: a double click or two phones give one message
 	const starting = new Set();
+	// Euler account of the current key (its webhook secret stays in memory), and accounts being tested
+	let eulerAccount = null;
+	let eulerSyncAt = 0;
+	let eulerSyncing = null;
+	const eulerTests = new Map();
 
 	const q = {
 		all: db.prepare('SELECT * FROM stream_subscriptions ORDER BY platform, lower(display_name), id'),
@@ -367,7 +382,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 		await setState(s.id, {
 			live_id: live.id, live_started_at: live.startedAt ?? now(), live_title: live.title, live_game: live.game, peak_viewers: live.viewers || 0,
 			live_messages: JSON.stringify(messages), role_holders: JSON.stringify(holders),
-			live_data: JSON.stringify({ name: live.name || null, url: live.url || null, avatar: avatar || null, userId: live.userId ?? null, refreshedAt: now(), ...(live.manual ? { manual: true, until: now() + s.config.manualHours * 3_600_000 } : {}) }),
+			live_data: JSON.stringify({ name: live.name || null, url: live.url || null, avatar: avatar || null, userId: live.userId ?? null, refreshedAt: now(), ...(live.manual ? { manual: true, until: now() + (live.hours ?? s.config.manualHours) * 3_600_000 } : {}) }),
 		});
 	}
 
@@ -473,13 +488,13 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 	}
 
 	// A live told by a phone or a person: same message as a detected one, closed by hand or after a while
-	async function startManual(id, { title, by }) {
+	async function startManual(id, { title, by, ...extra }) {
 		if (starting.has(id)) return false;
 		starting.add(id);
 		try {
 			const s = await getOrThrow(id);
 			if (s.state.live) return false;
-			await liveStarted(s, { id: `signal:${now()}`, title: title || `En live sur ${PLATFORMS[s.platform]}`, game: '', viewers: '', url: channelUrl(s.platform, s.channel), startedAt: now(), manual: true, by });
+			await liveStarted(s, { id: `signal:${now()}`, title: title || `En live sur ${PLATFORMS[s.platform]}`, game: '', viewers: '', url: channelUrl(s.platform, s.channel), startedAt: now(), ...extra, manual: true, by });
 			return true;
 		}
 		finally {
@@ -540,6 +555,99 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 		}
 		if (failure && result !== 'announced') return { result: 'failed', channel };
 		return { result, channel };
+	}
+
+	const eulerState = async () => ({ alerts: {}, max: null, error: null, syncedAt: null, ...await settings.get(EULER_KEY, {}) });
+	const hookUrl = channel => `${publicUrl}/v1/streams/euler/${encodeURIComponent(channel)}`;
+
+	async function eulerClient() {
+		const apiKey = (await credentials()).eulerKey;
+		if (!apiKey) return null;
+		const client = createEulerClient({ fetchImpl, apiKey });
+		if (eulerAccount?.apiKey !== apiKey) eulerAccount = { apiKey, ...await client.account() };
+		return { client, account: eulerAccount };
+	}
+
+	// One alert per followed TikTok account, pointing at this panel. Alerts the bot did not make are left alone.
+	// The date of the last live moves again when a live ends: that closes its message
+	async function syncEuler() {
+		const saved = await eulerState();
+		const wanted = [...new Set((await tiktokSubscriptions()).map(s => s.channel))];
+		const alerts = {};
+		let max = saved.max;
+		let error = null;
+		try {
+			const euler = await eulerClient();
+			if (!euler) return;
+			const { client, account } = euler;
+			max = account.max_alerts ?? null;
+			const existing = new Map((await client.alerts(account.id)).map(a => [String(a.alert_creator_username).toLowerCase(), a]));
+			for (const [channel, known] of Object.entries(saved.alerts)) {
+				const alert = existing.get(channel);
+				if (wanted.includes(channel) || !known.own || alert?.id !== known.id) continue;
+				await client.deleteAlert(account.id, known.id);
+				existing.delete(channel);
+			}
+			for (const channel of wanted) {
+				try {
+					let alert = existing.get(channel);
+					let known = saved.alerts[channel];
+					if (!alert) {
+						alert = await client.createAlert(account.id, channel);
+						known = { own: true };
+					}
+					let targetId = known?.id === alert.id && known.url === hookUrl(channel) ? known.targetId : null;
+					targetId ??= (await client.targets(account.id, alert.id)).find(t => t.url === hookUrl(channel))?.id ?? (await client.createTarget(account.id, alert.id, hookUrl(channel))).id;
+					alerts[channel] = { id: alert.id, targetId, url: hookUrl(channel), own: Boolean(known?.own), lastLiveAt: Date.parse(alert.alert_creator_last_live_at) || null };
+				}
+				catch (failure) {
+					if (saved.alerts[channel] && existing.has(channel)) alerts[channel] = saved.alerts[channel];
+					error = `@${channel} : ${failure.message}`;
+					if (failure.status === 429) throw failure;
+				}
+			}
+		}
+		catch (failure) {
+			logger.warn('Euler Stream check failed:', failure.message);
+			if ([401, 403].includes(failure.status)) eulerAccount = null;
+			error = failure.message;
+			for (const channel of wanted) if (!alerts[channel] && saved.alerts[channel]) alerts[channel] = saved.alerts[channel];
+		}
+		await settings.set(EULER_KEY, { alerts, max, error, syncedAt: now() });
+		for (const s of await tiktokSubscriptions()) {
+			if (s.state.live && s.state.data.manual && (alerts[s.channel]?.lastLiveAt ?? 0) > Math.max(s.state.startedAt, s.state.data.seenAt ?? 0) + 5 * 60_000) await liveEnded(s);
+		}
+	}
+
+	// Key removed: Euler must not keep calling. Best effort, the key may already be dead
+	async function dropAlerts(apiKey) {
+		try {
+			const client = createEulerClient({ fetchImpl, apiKey });
+			const { id } = await client.account();
+			for (const alert of Object.values((await eulerState()).alerts)) if (alert.own) await client.deleteAlert(id, alert.id).catch(() => null);
+		}
+		catch (error) {
+			logger.warn('Euler Stream alerts not removed:', error.message);
+		}
+	}
+
+	// One at a time
+	async function eulerSync({ force = false } = {}) {
+		if (!force && now() < eulerSyncAt) {
+			await eulerSyncing;
+			return;
+		}
+		while (eulerSyncing) await eulerSyncing;
+		eulerSyncAt = now() + EULER_EVERY;
+		eulerSyncing = syncEuler().finally(() => {
+			eulerSyncing = null;
+		});
+		await eulerSyncing;
+	}
+
+	async function remember(entry) {
+		const list = await settings.get(SIGNALS_KEY, []);
+		await settings.set(SIGNALS_KEY, [{ at: now(), text: null, channel: null, ...entry }, ...list].slice(0, SIGNALS_KEPT));
 	}
 
 	// A platform nobody can read any more was silent for days: the staff is told once per outage
@@ -603,6 +711,8 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			else id = Number((await q.insert.run({ ...row, by: actor.id })).lastInsertRowid);
 			const s = await getOrThrow(id);
 			await record(actor, current ? 'stream.update' : 'stream.create', s);
+			// Its alert is made or removed at the next check
+			if (s.platform === 'tiktok') eulerSyncAt = 0;
 			return s;
 		},
 
@@ -611,6 +721,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			const s = await getOrThrow(id);
 			if (s.state.live) await liveEnded(s).catch(() => null);
 			await q.delete.run(id);
+			if (s.platform === 'tiktok') eulerSyncAt = 0;
 			await record(actor, 'stream.delete', s);
 		},
 
@@ -635,11 +746,72 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 			const text = oneLine(input, 500);
 			if (!text) throw new ValidationError('Le texte de la notification est vide.');
 			const read = await readSignal(actor, text);
-			const list = await settings.get(SIGNALS_KEY, []);
-			await settings.set(SIGNALS_KEY, [{ at: now(), text: read.result === 'other' ? null : text.slice(0, 200), result: read.result, channel: read.channel ?? null }, ...list].slice(0, SIGNALS_KEPT));
+			await remember({ text: read.result === 'other' ? null : text.slice(0, 200), result: read.result, channel: read.channel ?? null });
 			return read;
 		},
 		signals: async () => settings.get(SIGNALS_KEY, []),
+
+		// Webhook of Euler Stream, true once its signature is checked
+		async eulerHook(channel, body, signature) {
+			const euler = await eulerClient().catch(() => null);
+			if (!euler || !validSignature(euler.account.webhook_secret, body, signature)) return false;
+			const live = readWebhook(body);
+			await settings.set(EULER_SAMPLE_KEY, { at: now(), channel, body: body.slice(0, 6000) });
+			const followed = (await tiktokSubscriptions()).filter(s => s.channel === channel);
+			let result = followed.length ? null : 'unknown';
+			if (live.test || now() < (eulerTests.get(channel) ?? 0)) {
+				eulerTests.delete(channel);
+				result = 'test';
+			}
+			else if (live.ended) {
+				for (const s of followed) if (s.state.live && s.state.data.manual) await liveEnded(s);
+				result ??= 'ended';
+			}
+			else {
+				for (const s of followed) {
+					let step = 'announced';
+					if (s.state.live || now() - manualStart(s) < SIGNAL_REPEAT) {
+						step = 'already';
+						// Announced by hand before Euler saw it: its date of last live is this start, not an end
+						if (s.state.live) await setState(s.id, { live_data: JSON.stringify({ ...s.state.data, seenAt: now() }) });
+					}
+					else if (!live.title && s.config.requireWords.length) {step = s.config.untitled ? step : 'untitled';}
+					else if (!passesWords(s.config, live.title)) {step = 'filtered';}
+					if (step === 'announced') {
+						try {
+							const started = await startManual(s.id, { title: live.title, by: system, name: live.name, viewers: live.viewers ?? '', thumbnail: live.thumbnail, hours: EULER_HOURS });
+							if (!started) step = 'already';
+						}
+						catch (error) {
+							if (!(error instanceof ValidationError)) throw error;
+							step = 'failed';
+						}
+					}
+					if (!result || step === 'announced') result = step;
+				}
+			}
+			await remember({ text: live.title || null, result, channel });
+			return true;
+		},
+
+		async euler() {
+			const [state, c, subs] = [await eulerState(), await credentials(), await tiktokSubscriptions()];
+			return {
+				hasKey: Boolean(c.eulerKey), max: state.max, error: state.error, syncedAt: state.syncedAt,
+				accounts: [...new Set(subs.map(s => s.channel))].map(channel => ({ channel, active: Boolean(c.eulerKey && state.alerts[channel]), lastLiveAt: state.alerts[channel]?.lastLiveAt ?? null })),
+			};
+		},
+
+		// Asks Euler to send a test: it must come back to the panel within a few seconds
+		async testEuler(actor, channel) {
+			requireManage(actor);
+			const alert = (await eulerState()).alerts[channel];
+			const euler = await eulerClient();
+			if (!euler || !alert) throw new ValidationError('Aucune alerte n’est en place pour ce compte.');
+			eulerTests.set(channel, now() + EULER_TEST);
+			await euler.client.test(euler.account.id, alert.id, alert.targetId);
+			return { ok: true };
+		},
 
 		accounts: async actor => [...new Map((await announceable(actor)).map(s => [s.channel, { channel: s.channel, name: s.displayName, live: s.state.live }])).values()],
 
@@ -671,6 +843,7 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 				twitch: { clientId: c.twitch?.clientId ?? '', hasSecret: Boolean(c.twitch?.clientSecret) },
 				kick: { clientId: c.kick?.clientId ?? '', hasSecret: Boolean(c.kick?.clientSecret) },
 				youtube: { hasApiKey: Boolean(c.youtubeApiKey) },
+				euler: { hasKey: Boolean(c.eulerKey) },
 			};
 		},
 
@@ -687,7 +860,25 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 				return clientId ? { clientId, clientSecret: secret?.slice(0, 200) } : undefined;
 			};
 			const youtubeApiKey = input.youtubeApiKey === undefined ? c.youtubeApiKey : input.youtubeApiKey === null ? undefined : String(input.youtubeApiKey).trim().slice(0, 200) || c.youtubeApiKey;
-			await settings.set('streams.credentials', { twitch: pair('twitch'), kick: pair('kick'), youtubeApiKey });
+			let { eulerKey } = c;
+			if (input.eulerKey === null) {eulerKey = undefined;}
+			else if (String(input.eulerKey ?? '').trim()) {
+				eulerKey = String(input.eulerKey).trim().slice(0, 300);
+				// A wrong key is told now, not in five minutes
+				await createEulerClient({ fetchImpl, apiKey: eulerKey }).account();
+			}
+			await settings.set('streams.credentials', { twitch: pair('twitch'), kick: pair('kick'), youtubeApiKey, eulerKey });
+			if (eulerKey !== c.eulerKey) {
+				if (eulerKey) {
+					// Several calls: the panel shows the alerts as they come
+					eulerSync({ force: true }).catch(error => logger.warn('Euler Stream sync failed:', error.message));
+				}
+				else {
+					await dropAlerts(c.eulerKey);
+					eulerAccount = null;
+					await settings.set(EULER_KEY, {});
+				}
+			}
 			await audit.record({ actorId: actor.id, source: 'panel', action: 'stream.credentials', target: 'streams', details: {} });
 			return this.credentials();
 		},
@@ -738,11 +929,22 @@ export function createStreams({ db, network, audit, executor, settings, logs, va
 					}
 				}
 			}
+			let euler = null;
+			if (c.eulerKey && subs.some(s => s.platform === 'tiktok')) {
+				await eulerSync().catch(error => logger.warn('Euler Stream sync failed:', error.message));
+				euler = await eulerState();
+				saw('tiktok', Object.keys(euler.alerts).length && !euler.error ? null : euler.error ?? 'Aucune alerte en place.');
+			}
 			// The same account followed twice (other channels, other messages) is asked once
 			const tiktok = new Map();
 			for (const s of subs.filter(x => x.platform === 'tiktok')) {
 				// Told by hand: TikTok is not asked, the live would be closed or announced a second time
 				if (s.state.live && s.state.data.manual) continue;
+				// Euler Stream will tell
+				if (euler?.alerts[s.channel]) {
+					await setState(s.id, { checked_at: now(), error: null });
+					continue;
+				}
 				if (!tiktok.has(s.channel)) {
 					const retry = tiktokRetry.get(s.channel);
 					if (retry && now() < retry.at) continue;

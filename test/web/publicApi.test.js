@@ -150,3 +150,20 @@ test('phone relay: plain text notification, with a key limited to it', async () 
 	assert.equal((await send('x', { authorization: 'Bearer brl_faux' })).statusCode, 401);
 	assert.equal((await app.inject({ method: 'GET', url: '/api/streams', headers: { authorization: `Bearer ${secret}` } })).statusCode, 403);
 });
+
+test('Euler webhook: refused without a valid signature, exact body handed over', async () => {
+	const { core, app } = await setup();
+	const seen = [];
+	core.streams.eulerHook = async (...args) => {
+		seen.push(args);
+		return true;
+	};
+	const send = (headers, url = '/v1/streams/euler/brl.officiel') => app.inject({ method: 'POST', url, payload: '{ "a":  1 }', headers: { 'content-type': 'application/json', ...headers } });
+	assert.equal((await send({})).statusCode, 401);
+	assert.equal(seen.length, 0);
+	const signature = 'ab'.repeat(32);
+	assert.equal((await send({ 'x-webhook-signature': signature })).statusCode, 200);
+	assert.deepEqual(seen, [['brl.officiel', '{ "a":  1 }', signature]]);
+	core.streams.eulerHook = async () => false;
+	assert.equal((await send({ 'x-webhook-signature': signature })).statusCode, 401);
+});

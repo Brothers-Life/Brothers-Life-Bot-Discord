@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { withNetwork, MAIN } from '../helpers.js';
 import { createStreams } from '../../src/core/streams.js';
 
@@ -21,10 +22,36 @@ function feed(videos) {
 		<media:thumbnail url="https://i.ytimg.com/vi/${v.id}/hq.jpg"/>${v.description ? `<media:group><media:description>${v.description}</media:description></media:group>` : ''}</entry>`).join('')}</feed>`;
 }
 
+// Fake Euler Stream account: { key, alerts, targets, calls }
+function euler(world, url, { method = 'GET', headers, body }) {
+	const e = world.euler;
+	if (headers['x-api-key'] !== e.key) return json({ message: 'bad key' }, 401);
+	const path = new URL(url).pathname;
+	e.calls.push(`${method} ${path}`);
+	if (path === '/accounts/me') return json({ code: 200, account: { id: 7, webhook_secret: 'whsec', max_alerts: 5 } });
+	if (path.endsWith('/alerts/list')) return json({ alerts: e.alerts, hasMore: false });
+	if (path.endsWith('/alerts/create')) {
+		if (e.alerts.length >= 5) return json({ message: 'limit' }, 400);
+		const alert = { id: 100 + e.calls.length, alert_creator_username: JSON.parse(body).unique_id };
+		e.alerts.push(alert);
+		return json({ alert });
+	}
+	if (path.endsWith('/delete')) {
+		e.alerts = e.alerts.filter(a => a.id !== Number(path.split('/')[4]));
+		return json({});
+	}
+	if (path.endsWith('/targets/list')) return json({ targets: [] });
+	if (path.endsWith('/targets/create')) return json({ target: { id: 9, url: JSON.parse(body).url } });
+	if (path.endsWith('/test')) return json({ code: 200 });
+	return json({}, 404);
+}
+const signed = body => createHmac('sha256', 'whsec').update(body).digest('hex');
+
 async function setup() {
 	let clock = Date.UTC(2026, 9, 1, 18, 0);
 	const world = { twitch: [], videos: [], clips: [], tiktok: null, tokenCalls: 0, tiktokCalls: 0, told: [], clipCalls: [], userCalls: 0, vods: [] };
-	const fetchImpl = async (url) => {
+	const fetchImpl = async (url, options = {}) => {
+		if (url.startsWith('https://api.eulerstream.com/')) return euler(world, url, options);
 		if (url.startsWith('https://id.twitch.tv/')) {
 			world.tokenCalls++;
 			return json({ access_token: 'tok', expires_in: 3600 });
@@ -51,7 +78,7 @@ async function setup() {
 	const { core, executor } = ctx;
 	executor.channels.set(CHANNEL, { guildId: MAIN, name: 'streams' });
 	executor.memberRoles.set(`${MAIN}:${STREAMER}`, []);
-	const streams = createStreams({ db: core.db, network: core.network, audit: core.audit, executor, settings: core.settings, logs: core.logs, fetchImpl, logger: { warn: () => undefined }, now: () => clock, notify: async n => world.told.push(n) });
+	const streams = createStreams({ db: core.db, network: core.network, audit: core.audit, executor, settings: core.settings, logs: core.logs, fetchImpl, logger: { warn: () => undefined }, now: () => clock, notify: async n => world.told.push(n), publicUrl: 'https://panel.test' });
 	return { ...ctx, streams, world, advance: (ms) => { clock += ms; } };
 }
 
@@ -529,4 +556,62 @@ test('/live: a streamer announces their own account only, then ends it', async (
 	await assert.rejects(streams.goLive(owner), /Précise le compte/);
 	await streams.goLive(owner, { channel: '@autre' });
 	assert.equal(executor.announcements.length, 2);
+});
+
+test('euler: one alert per account, a signed webhook announces, the end closes, the bot only removes its own alerts', async () => {
+	const { streams, owner, executor, world, advance } = await setup();
+	world.euler = { key: 'good', alerts: [{ id: 1, alert_creator_username: 'someone_else' }], calls: [] };
+	world.tiktokDown = true;
+	const brl = await streams.save(owner, { platform: 'tiktok', channel: 'brl.officiel', targets: [target] });
+	await streams.save(owner, { platform: 'tiktok', channel: 'filtre', targets: [target], config: { requireWords: ['#brotherslife'] } });
+	await assert.rejects(streams.setCredentials(owner, { eulerKey: 'bad' }), /refuse la clé/);
+	assert.equal((await streams.euler()).hasKey, false);
+	const saved = await streams.setCredentials(owner, { eulerKey: 'good' });
+	assert.deepEqual(saved.euler, { hasKey: true });
+	assert.doesNotMatch(JSON.stringify([saved, await streams.euler()]), /good|whsec/);
+	await streams.tick();
+	const state = await streams.euler();
+	assert.deepEqual(state.accounts.map(a => a.active), [true, true]);
+	assert.equal(state.max, 5);
+	assert.equal(world.tiktokCalls, 0, 'TikTok itself is not asked any more');
+	assert.equal((await streams.get(brl.id)).state.error, null);
+
+	const hook = (channel, data) => streams.eulerHook(channel, JSON.stringify(data), signed(JSON.stringify(data)));
+	assert.equal(await streams.eulerHook('brl.officiel', '{}', 'a'.repeat(64)), false, 'bad signature');
+	await streams.testEuler(owner, 'brl.officiel');
+	assert.equal(await hook('brl.officiel', { creator: { unique_id: 'brl.officiel' } }), true);
+	assert.equal((await streams.signals())[0].result, 'test');
+	assert.equal(executor.announcements.length, 0);
+
+	await hook('brl.officiel', { event: 'live', room_info: { title: 'Soirée RP', user_count: 12, owner: { nickname: 'Brothers' }, cover: { url_list: ['https://img/x.jpg'] } } });
+	await hook('brl.officiel', { event: 'live', room_info: { title: 'Soirée RP' } });
+	assert.equal(executor.announcements.length, 1);
+	const { embed } = executor.announcements[0].payload;
+	assert.equal(embed.title, 'Soirée RP');
+	assert.equal(embed.imageUrl, 'https://img/x.jpg');
+	assert.equal(embed.fields[0].value, '12');
+
+	await hook('filtre', {});
+	assert.equal((await streams.signals())[0].result, 'untitled');
+	await hook('filtre', { title: 'autre' });
+	assert.equal((await streams.signals())[0].result, 'filtered');
+	await hook('filtre', { title: 'Ville #BrothersLife' });
+	assert.equal(executor.announcements.length, 2);
+
+	// Euler's date of last live moves at the end
+	advance(5 * 3_600_000);
+	await streams.tick();
+	assert.equal((await streams.get(brl.id)).state.live, true, 'no early close');
+	world.euler.alerts.find(a => a.alert_creator_username === 'brl.officiel').alert_creator_last_live_at = new Date(Date.UTC(2026, 9, 1, 22, 50)).toISOString();
+	advance(6 * 60_000);
+	await streams.tick();
+	assert.equal((await streams.get(brl.id)).state.live, false);
+	await hook('filtre', { event_type: 'live_end' });
+	assert.equal((await streams.list()).some(s => s.state.live), false);
+
+	await streams.remove(owner, brl.id);
+	await streams.tick();
+	assert.deepEqual(world.euler.alerts.map(a => a.alert_creator_username), ['someone_else', 'filtre']);
+	await streams.setCredentials(owner, { eulerKey: null });
+	assert.deepEqual(world.euler.alerts.map(a => a.alert_creator_username), ['someone_else']);
 });
