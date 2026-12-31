@@ -9,6 +9,8 @@ import { literal } from '../src/db/dump.js';
 
 // A table of another schema (fivem."players") is not one of ours: the FiveM mirror is dropped as a whole in reset()
 const WRITE = /^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+"?(\w+)"?(?![\w.])/i;
+// WITH x AS (INSERT INTO …) UPDATE …: several tables written by one statement
+const WRITES = /(?:\bINSERT\s+INTO|\bDELETE\s+FROM|\)\s*UPDATE|\(\s*UPDATE)\s+"?(\w+)"?(?![\w.])/gi;
 
 function serverUrl() {
 	return process.env.TEST_DATABASE_URL ?? 'postgres://postgres:root@127.0.0.1:5432/postgres';
@@ -48,8 +50,8 @@ async function setup() {
 	const db = await createScratchDatabase();
 	const dirty = new Set();
 	db.onQuery((sql) => {
-		const match = WRITE.exec(sql);
-		if (match) dirty.add(match[1].toLowerCase());
+		const written = /^\s*WITH\b/i.test(sql) ? [...sql.matchAll(WRITES)] : [WRITE.exec(sql)].filter(Boolean);
+		for (const match of written) dirty.add(match[1].toLowerCase());
 	});
 	// Rows written by the migrations (default restriction profiles…), put back after each reset
 	const seeds = new Map();
