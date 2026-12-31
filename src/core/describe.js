@@ -116,6 +116,7 @@ const TITLES = {
 	'archives.delete': 'Archive supprimée',
 	'channelfeatures.set': 'Salon automatique configuré',
 	'channelfeatures.remove': 'Salon automatique retiré',
+	'channelfeatures.words': 'Mots interdits des mini-jeux modifiés',
 	'verification.config': 'Vérification des nouveaux configurée',
 	'verification.publish': 'Message de vérification publié',
 	'embeds.post': 'Embed posté',

@@ -1,7 +1,8 @@
 import { definePermission } from './permissions.js';
 import { ForbiddenError, NotFoundError, ValidationError } from './errors.js';
 import { normalizePayload } from './announcements.js';
-import { createChannelGames, GAMES, normalizeGame } from './channelGames.js';
+import { createChannelGames, GAMES, justUndone, normalizeGame, remember, undo } from './channelGames.js';
+import { bannedMatcher, COMMON, normalizeBanned } from './bannedWords.js';
 import { dayOf } from './stats.js';
 
 definePermission('channelfeatures.view', { label: 'Voir les salons automatiques', category: 'Salons automatiques' });
@@ -17,6 +18,9 @@ export const KINDS = {
 };
 // Those that take the whole channel: one at a time. The parcel falls in any channel, next to the rest
 const EXCLUSIVE = ['counting', 'oneword', 'mediaonly', ...Object.keys(GAMES).filter(kind => kind !== 'drop')];
+// Where people play and nothing else: the forbidden words apply there (a parcel falls in a normal conversation)
+const PLAYED = EXCLUSIVE.filter(kind => kind !== 'mediaonly');
+const PLAYS_KEPT = 45 * 86_400_000;
 const SNOWFLAKE = /^\d{17,20}$/;
 const SENTENCE_END = /[.!?…]$/;
 const LINK = /https?:\/\/\S+/i;
@@ -50,7 +54,7 @@ function normalizeConfig(kind, input = {}) {
 
 // Channels with an automatic behaviour. The bot hands every guild message to onMessage();
 // the decisions are taken here, the executor reacts, deletes, sends or publishes.
-export function createChannelFeatures({ db, network, audit, executor, logger = console, now = Date.now, random = Math.random }) {
+export function createChannelFeatures({ db, network, audit, executor, settings, logger = console, now = Date.now, random = Math.random }) {
 	const q = {
 		all: db.prepare('SELECT * FROM channel_features ORDER BY created_at, channel_id, kind'),
 		byGuild: db.prepare('SELECT * FROM channel_features WHERE guild_id = ? ORDER BY kind, channel_id'),
@@ -62,11 +66,21 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 		state: db.prepare('UPDATE channel_features SET state = ? WHERE channel_id = ? AND kind = ?'),
 		remove: db.prepare('DELETE FROM channel_features WHERE channel_id = ? AND kind = ?'),
 		score: db.prepare(`
-			INSERT INTO channel_game_scores (guild_id, user_id, day, game, points, wins) VALUES (?, ?, ?, ?, ?, ?)
+			WITH play AS (
+				INSERT INTO channel_game_plays (message_id, game, guild_id, user_id, day, points, wins) VALUES (@messageId, @game, @guildId, @userId, @day, @points, @wins)
+				ON CONFLICT DO NOTHING
+			)
+			INSERT INTO channel_game_scores (guild_id, user_id, day, game, points, wins) VALUES (@guildId, @userId, @day, @game, @points, @wins)
 			ON CONFLICT (guild_id, user_id, day, game) DO UPDATE SET points = channel_game_scores.points + EXCLUDED.points, wins = channel_game_scores.wins + EXCLUDED.wins
 		`),
-		board: db.prepare('SELECT user_id AS "userId", SUM(points) AS points, SUM(wins) AS wins FROM channel_game_scores WHERE guild_id = ? AND day >= ? GROUP BY user_id ORDER BY points DESC, user_id'),
-		days: db.prepare('SELECT DISTINCT day FROM channel_game_scores WHERE guild_id = ? AND user_id = ? ORDER BY day DESC LIMIT 400'),
+		unscore: db.prepare(`
+			WITH gone AS (DELETE FROM channel_game_plays WHERE message_id = ? RETURNING *)
+			UPDATE channel_game_scores s SET points = GREATEST(0, s.points - gone.points), wins = GREATEST(0, s.wins - gone.wins) FROM gone
+			WHERE s.guild_id = gone.guild_id AND s.user_id = gone.user_id AND s.day = gone.day AND s.game = gone.game
+		`),
+		oldPlays: db.prepare('DELETE FROM channel_game_plays WHERE day < ?'),
+		board: db.prepare('SELECT user_id AS "userId", SUM(points) AS points, SUM(wins) AS wins FROM channel_game_scores WHERE guild_id = ? AND day >= ? GROUP BY user_id HAVING SUM(points) > 0 ORDER BY points DESC, user_id'),
+		days: db.prepare('SELECT DISTINCT day FROM channel_game_scores WHERE guild_id = ? AND user_id = ? AND points > 0 ORDER BY day DESC LIMIT 400'),
 	};
 	const toFeature = row => row && ({ channelId: row.channel_id, guildId: row.guild_id, kind: row.kind, config: JSON.parse(row.config), state: JSON.parse(row.state), updatedAt: row.updated_at });
 
@@ -103,7 +117,42 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 	}
 
 	// Points of the games, by day: shown by /jeux and usable in the rankings
-	const score = (f, userId, points, won = false) => q.score.run(f.guildId, userId, dayOf(now()), f.kind, points, won ? 1 : 0).catch(error => logger.warn('Game points not saved:', error.message));
+	// The message is kept with what it gave: deleted, it takes its points with it
+	async function score(f, m, points, won = false) {
+		try {
+			if (deleted.has(m.messageId)) return;
+			await q.score.run({ messageId: m.messageId, game: f.kind, guildId: f.guildId, userId: m.authorId, day: dayOf(now()), points, wins: won ? 1 : 0 });
+			// Deleted while its points were being written
+			if (deleted.has(m.messageId)) await q.unscore.run(m.messageId);
+		}
+		catch (error) {
+			logger.warn('Game points not saved:', error.message);
+		}
+	}
+	// The last messages deleted: one may go before the bot has finished with it
+	const deleted = new Set();
+	function markDeleted(ids) {
+		for (const id of ids) deleted.add(id);
+		for (const id of deleted) {
+			if (deleted.size <= 2000) break;
+			deleted.delete(id);
+		}
+	}
+
+	// guildId -> { list, matches }, one setting per server for all its games
+	const banned = new Map();
+	const bannedKey = guildId => `channelGames.words:${guildId}`;
+	function bannedOf(guildId) {
+		if (!banned.has(guildId)) {
+			const loading = settings.get(bannedKey(guildId)).then((saved) => {
+				const list = normalizeBanned(saved ?? {});
+				return { list, matches: bannedMatcher(list) };
+			});
+			banned.set(guildId, loading);
+			loading.catch(() => banned.delete(guildId));
+		}
+		return banned.get(guildId);
+	}
 	const games = createChannelGames({ executor, save, score, logger, now, random });
 
 	const notice = (channelId, text) => executor.sendTemporary(channelId, text, NOTICE_MS).catch(() => undefined);
@@ -129,19 +178,20 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 			const expected = (f.state.count ?? 0) + 1;
 			const twice = !f.config.allowTwice && f.state.lastUserId === m.authorId;
 			if (value === expected && !twice) {
-				Object.assign(f.state, { count: value, lastUserId: m.authorId, lastMessageId: m.messageId, best: Math.max(f.state.best ?? 0, value) });
+				remember(f.state, m, ['count', 'lastUserId', 'best']);
+				Object.assign(f.state, { count: value, lastUserId: m.authorId, best: Math.max(f.state.best ?? 0, value) });
 				await save(f);
-				await score(f, m.authorId, value % 100 === 0 ? 10 : 1);
+				await score(f, m, value % 100 === 0 ? 10 : 1);
 				await executor.react(m.channelId, m.messageId, value % 100 === 0 ? '💯' : '✅').catch(() => undefined);
 				return;
 			}
-			if (!f.config.resetOnFail) {
+			if (!f.config.resetOnFail || justUndone(f.state, now())) {
 				await remove(m);
 				await notice(m.channelId, twice ? `<@${m.authorId}> attends que quelqu’un d’autre compte.` : `<@${m.authorId}> le prochain nombre est **${expected}**.`);
 				return;
 			}
 			const reached = f.state.count ?? 0;
-			Object.assign(f.state, { count: 0, lastUserId: null, lastMessageId: null, fails: (f.state.fails ?? 0) + 1 });
+			Object.assign(f.state, { count: 0, lastUserId: null, trail: [], fails: (f.state.fails ?? 0) + 1 });
 			await save(f);
 			await executor.react(m.channelId, m.messageId, '❌').catch(() => undefined);
 			await executor.sendMessage(m.channelId, {
@@ -162,9 +212,9 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 			const authors = [...new Set([...(f.state.authors ?? []), m.authorId])];
 			if (SENTENCE_END.test(word) && words.length >= f.config.minWords) {
 				const sentences = (f.state.sentences ?? 0) + 1;
-				Object.assign(f.state, { words: [], authors: [], lastUserId: null, sentences });
+				Object.assign(f.state, { words: [], authors: [], trail: [], lastUserId: null, sentences });
 				await save(f);
-				await score(f, m.authorId, 1);
+				await score(f, m, 1);
 				const text = words.join(' ');
 				await executor.sendMessage(m.channelId, {
 					payload: { content: '', embed: { enabled: true, title: `📜 Phrase n°${sentences}`, description: `« ${text.charAt(0).toUpperCase()}${text.slice(1)} »`.slice(0, 4000), color: '#ff9628', footerText: `${words.length} mots · ${authors.length} participant${authors.length > 1 ? 's' : ''}`, fields: [] } },
@@ -172,9 +222,9 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 				}).catch(() => undefined);
 				return;
 			}
-			Object.assign(f.state, { words, authors, lastUserId: m.authorId });
+			Object.assign(f.state, { words, authors, trail: [...(f.state.trail ?? []), { id: m.messageId, userId: m.authorId }], lastUserId: m.authorId });
 			await save(f);
-			await score(f, m.authorId, 1);
+			await score(f, m, 1);
 		},
 
 		// Brought back to the bottom a few seconds after the conversation calms down
@@ -207,13 +257,47 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 	};
 
 	// The word, the number or the answer to find stays with the bot
-	const visible = f => ({ ...f, state: Object.fromEntries(Object.entries(f.state).filter(([key]) => !['secret', 'used', 'recent'].includes(key))) });
+	const visible = f => ({ ...f, state: Object.fromEntries(Object.entries(f.state).filter(([key]) => !['secret', 'used', 'recent', 'trail', 'undoneAt'].includes(key))) });
+
+	// The words of deleted messages leave the sentence being written
+	function unsay(state, ids) {
+		const trail = state.trail ?? [];
+		if (!trail.some(e => ids.has(e.id))) return false;
+		// Words from before the messages were remembered come first
+		const before = state.words.length - trail.length;
+		state.words = state.words.filter((_, i) => i < before || !ids.has(trail[i - before].id));
+		state.trail = trail.filter(e => !ids.has(e.id));
+		if (before <= 0) state.authors = [...new Set(state.trail.map(e => e.userId))];
+		state.lastUserId = state.trail.at(-1)?.userId ?? null;
+		return true;
+	}
+	let purgedOn = null;
 
 	const service = {
 		kinds: KINDS,
+		commonWords: COMMON,
+
+		async bannedWords(guildId) {
+			return (await bannedOf(guildId)).list;
+		},
+
+		async setBannedWords(actor, guildId, input) {
+			if (!actor.can('channelfeatures.manage')) throw new ForbiddenError('Permission manquante : channelfeatures.manage');
+			if ((await network.find(guildId))?.status !== 'active') throw new ValidationError('Ce serveur ne fait pas partie du réseau.');
+			const list = normalizeBanned(input);
+			await settings.set(bannedKey(guildId), list);
+			banned.delete(guildId);
+			await audit.record({ actorId: actor.id, source: actor.source ?? 'panel', action: 'channelfeatures.words', guildId, target: guildId, details: { mots: list.words.length, 'insultes courantes': list.common ? 'oui' : 'non' } });
+			return list;
+		},
 
 		// Every minute: hints, unanswered questions, parcels to drop
 		async tick() {
+			const today = dayOf(now());
+			if (purgedOn !== today) {
+				await q.oldPlays.run(dayOf(now() - PLAYS_KEPT));
+				purgedOn = today;
+			}
 			await games.tick([...(await load()).values()].flat().filter(f => GAMES[f.kind]));
 		},
 
@@ -270,7 +354,7 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 			if (!actor.can('channelfeatures.manage')) throw new ForbiddenError('Permission manquante : channelfeatures.manage');
 			const f = (await features(channelId)).find(x => x.kind === 'counting');
 			if (!f) throw new NotFoundError('Pas de compteur dans ce salon.');
-			Object.assign(f.state, { count: Math.max(0, Math.round(count)), lastUserId: null });
+			Object.assign(f.state, { count: Math.max(0, Math.round(count)), lastUserId: null, trail: [] });
 			await save(f);
 			return f;
 		},
@@ -291,9 +375,17 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 		async onMessage(m) {
 			const list = await features(m.channelId);
 			if (!list.length || m.self) return;
+			const game = m.bot ? null : list.find(f => PLAYED.includes(f.kind));
+			const refused = Boolean(game) && (await bannedOf(game.guildId)).matches(m.content) && !games.isAnswer(game, m);
+			// Refused: the message goes, the game goes on as if it had never been written
+			if (refused) {
+				await remove(m);
+				await notice(m.channelId, `🚫 <@${m.authorId}> ce mot est interdit dans les jeux : ton message ne compte pas.`);
+			}
 			for (const f of list) {
 				// Only publishing deals with bots; the games and rules are for people
 				if (m.bot && f.kind !== 'autopublish' && f.kind !== 'sticky') continue;
+				if (f === game && (refused || deleted.has(m.messageId))) continue;
 				try {
 					await handlers[f.kind](f, m);
 				}
@@ -303,13 +395,32 @@ export function createChannelFeatures({ db, network, audit, executor, logger = c
 			}
 		},
 
-		// A counted number deleted: everyone is told where the count is
-		async onDelete(channelId, messageId) {
-			const f = (await features(channelId)).find(x => x.kind === 'counting');
-			if (!f || f.state.lastMessageId !== messageId) return;
-			f.state.lastMessageId = null;
-			await save(f);
-			await executor.sendMessage(channelId, { payload: { content: `⚠️ Le dernier nombre (**${f.state.count}**) a été supprimé. Le prochain est **${f.state.count + 1}**.`, embed: { enabled: false } }, files: [], mentionUserIds: [] }).catch(() => undefined);
+		// A message changed into a forbidden word is refused like a new one; removed, it no longer counts
+		async onEdit(m) {
+			const game = m.bot || m.self ? null : (await features(m.channelId)).find(f => PLAYED.includes(f.kind));
+			if (!game || !(await bannedOf(game.guildId)).matches(m.content)) return;
+			await remove(m);
+			await notice(m.channelId, `🚫 <@${m.authorId}> ce mot est interdit dans les jeux : ton message ne compte plus.`);
+		},
+
+		// Deleted by its author, the staff or a bot: a message no longer counts. Its points go, the counting and the
+		// word chain go back, the word leaves the sentence. A round already won is not played again.
+		async onDelete(channelId, messageIds) {
+			const ids = new Set([messageIds].flat());
+			markDeleted(ids);
+			const played = (await features(channelId)).filter(f => PLAYED.includes(f.kind) || f.kind === 'drop');
+			for (const f of played) {
+				if (f.kind === 'oneword') {
+					if (unsay(f.state, ids)) await save(f);
+					continue;
+				}
+				const { found, back } = undo(f.state, ids, now());
+				if (found) await save(f);
+				if (!back) continue;
+				const next = f.kind === 'counting' ? `Le prochain nombre est **${(f.state.count ?? 0) + 1}**.` : `On repart de **${f.state.last}** : un mot en **${f.state.last.at(-1).toUpperCase()}**.`;
+				await executor.sendMessage(channelId, { payload: { content: `⚠️ ${back > 1 ? `Les ${back} derniers messages ne comptent plus` : 'Message supprimé : il ne compte plus'}. ${next}`, embed: { enabled: false } }, files: [], mentionUserIds: [] }).catch(() => undefined);
+			}
+			if (played.length) for (const id of ids) await q.unscore.run(id);
 		},
 	};
 	return service;

@@ -11,13 +11,19 @@ export function registerChannelRoutes(app, { core }) {
 	// --- Automatic channels -------------------------------------------------------------------
 	app.get('/api/channel-features', { config: { permission: 'channelfeatures.view' } }, async () => ({
 		kinds: channelFeatures.kinds,
-		guilds: await Promise.all((await activeGuilds()).map(async g => ({ id: g.id, name: g.name, icon: g.icon ?? null, channels: await executor.listTextChannels(g.id), features: await channelFeatures.list(g.id) }))),
+		commonWords: channelFeatures.commonWords,
+		guilds: await Promise.all((await activeGuilds()).map(async g => ({ id: g.id, name: g.name, icon: g.icon ?? null, channels: await executor.listTextChannels(g.id), features: await channelFeatures.list(g.id), banned: await channelFeatures.bannedWords(g.id) }))),
 	}));
 
 	app.put('/api/channel-features', {
 		config: { permission: 'channelfeatures.manage' },
 		schema: { body: { type: 'object', required: ['guildId', 'channelId', 'kind'], properties: { guildId: snowflake, channelId: snowflake, kind: { type: 'string', maxLength: 20 }, config: { type: 'object' } } } },
 	}, async (request) => channelFeatures.set(request.actor, request.body));
+
+	app.put('/api/channel-features/words/:guildId', {
+		config: { permission: 'channelfeatures.manage' },
+		schema: { params: guildParam, body: { type: 'object', required: ['words', 'common'], properties: { words: { type: 'string', maxLength: 20_000 }, common: { type: 'boolean' } } } },
+	}, async (request) => channelFeatures.setBannedWords(request.actor, request.params.guildId, request.body));
 
 	app.delete('/api/channel-features/:channelId/:kind', {
 		config: { permission: 'channelfeatures.manage' },

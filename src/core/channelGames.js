@@ -135,6 +135,30 @@ export function normalizeGame(kind, input) {
 	}
 }
 
+// The counting and the word chain follow each other: the last messages keep what was there before them, so that a
+// deleted one no longer counts
+const TRAIL = 100;
+const GRACE = 30_000;
+export function remember(state, m, keys, extra = {}) {
+	state.trail = [...(state.trail ?? []), { id: m.messageId, before: Object.fromEntries(keys.map(key => [key, state[key] ?? null])), ...extra }].slice(-TRAIL);
+}
+// Deleted in the middle: the rest stands, until those after it are deleted too. Gives how far the game went back
+export function undo(state, ids, at) {
+	const trail = state.trail ?? [];
+	let found = false;
+	for (const entry of trail.filter(e => ids.has(e.id))) entry.gone = found = true;
+	let back = 0;
+	for (; trail.at(-1)?.gone; back++) {
+		const { before, word } = trail.pop();
+		Object.assign(state, before);
+		if (word) state.used = (state.used ?? []).filter(w => w !== word);
+	}
+	if (back) state.undoneAt = at;
+	return { found, back };
+}
+// Whoever answered the message that has just gone could not know: their mistake breaks nothing
+export const justUndone = (state, at) => at - (state.undoneAt ?? -Infinity) < GRACE;
+
 export function createChannelGames({ executor, save, score, logger = console, now = Date.now, random = Math.random }) {
 	const pick = list => list[Math.floor(random() * list.length)];
 	const react = (m, emoji) => executor.react(m.channelId, m.messageId, emoji).catch(() => undefined);
@@ -177,7 +201,7 @@ export function createChannelGames({ executor, save, score, logger = console, no
 		async wordchain(f) {
 			if (f.state.last) return;
 			const first = pick(poolOf({ config: {} }));
-			Object.assign(f.state, { last: first, used: [first], length: 1, lastUserId: null });
+			Object.assign(f.state, { last: first, used: [first], length: 1, lastUserId: null, trail: [] });
 			await save(f);
 			await post(f, { title: '🔗 Chaîne de mots', text: `Chaque mot commence par la **dernière lettre** du mot d’avant, sans jamais répéter un mot. Une personne à la fois.\n\nPremier mot : **${first}**. À vous : un mot en **${first.at(-1).toUpperCase()}** !` });
 		},
@@ -233,23 +257,24 @@ export function createChannelGames({ executor, save, score, logger = console, no
 			const used = (s.used ?? []).includes(word);
 			const problem = s.lastUserId === m.authorId ? 'laisse quelqu’un d’autre jouer.' : word.length < f.config.minLength ? `il faut au moins ${f.config.minLength} lettres.`
 				: word[0] !== letter ? `il faut un mot qui commence par **${letter.toUpperCase()}**.` : used ? `**${word}** a déjà été joué.` : null;
-			if (problem && (!f.config.resetOnFail || s.lastUserId === m.authorId)) {
+			if (problem && (!f.config.resetOnFail || s.lastUserId === m.authorId || justUndone(s, now()))) {
 				await executor.deleteMessage(m.channelId, m.messageId).catch(() => undefined);
 				return tell(f, m, problem);
 			}
 			if (problem) {
 				const length = s.length ?? 0;
-				Object.assign(s, { last: null, used: [], length: 0, lastUserId: null });
+				Object.assign(s, { last: null, used: [], length: 0, lastUserId: null, trail: [] });
 				await save(f);
 				await react(m, '❌');
 				await post(f, { text: `💥 <@${m.authorId}> casse la chaîne à **${length}** mots : ${problem} Record : **${s.best ?? 0}**.` });
 				return begin.wordchain(f);
 			}
 			const length = (s.length ?? 0) + 1;
+			remember(s, m, ['last', 'length', 'best', 'lastUserId'], { word });
 			// The memory of the words has a limit: an old word may come back after 2000 others
 			Object.assign(s, { last: word, used: [...(s.used ?? []), word].slice(-2000), length, best: Math.max(s.best ?? 0, length), lastUserId: m.authorId });
 			await save(f);
-			await score(f, m.authorId, 1);
+			await score(f, m, 1);
 			await react(m, length % 50 === 0 ? '🎉' : '✅');
 		},
 
@@ -269,7 +294,7 @@ export function createChannelGames({ executor, save, score, logger = console, no
 			const { tries } = s;
 			s.secret = null;
 			s.rounds = (s.rounds ?? 0) + 1;
-			await score(f, m.authorId, f.config.points, true);
+			await score(f, m, f.config.points, true);
 			await react(m, '🎉');
 			await post(f, { text: `🎯 <@${m.authorId}> trouve **${target}** ! Il a fallu ${tries} essai${tries > 1 ? 's' : ''} à tout le monde. ${points(f.config.points)}` });
 			return begin.guess(f);
@@ -305,14 +330,14 @@ export function createChannelGames({ executor, save, score, logger = console, no
 			}
 			s.players = [...new Set([...(s.players ?? []), m.authorId])];
 			if (!whole && missing.size) {
-				await score(f, m.authorId, 1);
+				await score(f, m, 1);
 				await react(m, '✅');
 				return board(f, '🪢 Pendu', hangmanText(s));
 			}
 			const team = s.players;
 			s.secret = null;
 			s.rounds = (s.rounds ?? 0) + 1;
-			await score(f, m.authorId, f.config.points, true);
+			await score(f, m, f.config.points, true);
 			await react(m, '🎉');
 			await post(f, { title: '🎉 Trouvé', text: `Le mot était **${word}**, terminé par <@${m.authorId}> (${points(f.config.points)})${team.length > 1 ? ` avec l’aide de ${team.length - 1} joueur${team.length > 2 ? 's' : ''}` : ''}.` });
 			return begin.hangman(f);
@@ -325,7 +350,7 @@ export function createChannelGames({ executor, save, score, logger = console, no
 			const { word } = s.secret;
 			s.secret = null;
 			s.rounds = (s.rounds ?? 0) + 1;
-			await score(f, m.authorId, f.config.points, true);
+			await score(f, m, f.config.points, true);
 			await react(m, '🎉');
 			await post(f, { text: `🔀 <@${m.authorId}> trouve **${word}** en ${Math.max(1, Math.round((now() - s.askedAt) / 1000)).toLocaleString('fr-FR')} s. ${points(f.config.points)}` });
 			return begin.scramble(f);
@@ -338,7 +363,7 @@ export function createChannelGames({ executor, save, score, logger = console, no
 			const [good] = s.secret.answers;
 			s.secret = null;
 			s.rounds = (s.rounds ?? 0) + 1;
-			await score(f, m.authorId, f.config.points, true);
+			await score(f, m, f.config.points, true);
 			await react(m, '🎉');
 			await post(f, { text: `✅ Bonne réponse de <@${m.authorId}> : **${good}**. ${points(f.config.points)}` });
 			return begin.quiz(f);
@@ -353,7 +378,7 @@ export function createChannelGames({ executor, save, score, logger = console, no
 			plan(f);
 			s.rounds = (s.rounds ?? 0) + 1;
 			await save(f);
-			await score(f, m.authorId, parcel.points, true);
+			await score(f, m, parcel.points, true);
 			await react(m, '📦');
 			await executor.deleteMessage(f.channelId, parcel.messageId).catch(() => undefined);
 			await post(f, { text: `📦 <@${m.authorId}> ramasse le ${parcel.label}. ${points(parcel.points)}` });
@@ -434,6 +459,11 @@ export function createChannelGames({ executor, save, score, logger = console, no
 	const busy = new Set();
 	return {
 		handlers,
+		// The answer looked for is never a forbidden word: the bot asked for it
+		isAnswer(f, m) {
+			const { word, answers } = f.state.secret ?? {};
+			return word === plain(m.content) || Boolean(answers?.some(a => answer(a) === answer(m.content)));
+		},
 		// Saved on the panel: a game that has not started starts, one under way goes on
 		start(f) {
 			// The number to find no longer fits the new limit

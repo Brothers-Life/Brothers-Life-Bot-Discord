@@ -31,8 +31,9 @@ export const Route = createFileRoute('/_authenticated/channel-features')({
 type Kind = 'counting' | 'oneword' | 'wordchain' | 'guess' | 'hangman' | 'scramble' | 'quiz' | 'drop' | 'sticky' | 'autopublish' | 'mediaonly'
 type Config = Record<string, unknown> & { payload?: { content: string; embed: AnnouncementEmbed } }
 type Feature = { channelId: string; guildId: string; kind: Kind; config: Config; state: Record<string, unknown> }
-type GuildData = { id: string; name: string; icon: string | null; channels: Channel[]; features: Feature[] }
-type Payload = { kinds: Record<Kind, string>; guilds: GuildData[] }
+type Banned = { common: boolean; words: string[] }
+type GuildData = { id: string; name: string; icon: string | null; channels: Channel[]; features: Feature[]; banned: Banned }
+type Payload = { kinds: Record<Kind, string>; commonWords: string[]; guilds: GuildData[] }
 
 const KIND_INFO: Record<Kind, { icon: React.ElementType; hint: string }> = {
   counting: { icon: Hash, hint: 'Chacun écrit le nombre suivant, à tour de rôle. Une erreur remet le compteur à zéro.' },
@@ -118,10 +119,40 @@ function ChannelFeaturesPage() {
               </ul>
             )}
           </Section>
+          <BannedWords key={guild.id} guild={guild} commonWords={data.commonWords} manage={manage} />
           {editing && <FeatureDialog key={`${editing.kind}-${editing.feature?.channelId ?? 'new'}`} guild={guild} kind={editing.kind} label={data.kinds[editing.kind]} feature={editing.feature} onClose={() => setEditing(null)} />}
         </div>
       )}
     </Page>
+  )
+}
+
+function BannedWords({ guild, commonWords, manage }: { guild: GuildData; commonWords: string[]; manage: boolean }) {
+  const qc = useQueryClient()
+  const [words, setWords] = useState(() => guild.banned.words.join('\n'))
+  const [common, setCommon] = useState(guild.banned.common)
+  const changed = common !== guild.banned.common || words.trim() !== guild.banned.words.join('\n')
+  const save = useMutation({
+    mutationFn: () => api<Banned>(`/channel-features/words/${guild.id}`, { method: 'PUT', body: { words, common } }),
+    onSuccess: (saved) => { toast.success('Mots interdits enregistrés'); setWords(saved.words.join('\n')); setCommon(saved.common); qc.invalidateQueries({ queryKey: ['channel-features'] }) },
+  })
+  return (
+    <Section title={`Mots interdits dans les jeux de ${guild.name}`}>
+      <div className='grid grid-cols-[minmax(0,1fr)] gap-4 p-4'>
+        <p className='text-sm text-muted-foreground'>Un message qui contient un de ces mots est supprimé et ne compte pas, sans casser la série. Valable dans tous les salons de jeu de ce serveur, sauf ceux du colis surprise.</p>
+        <label className='flex items-center gap-2 text-sm'><Switch checked={common} disabled={!manage} onCheckedChange={setCommon} /> Interdire les insultes courantes</label>
+        <details className='text-xs text-muted-foreground'>
+          <summary className='cursor-pointer'>Voir les {commonWords.length} insultes de la liste</summary>
+          <p className='mt-1.5'>{commonWords.join(', ')}</p>
+        </details>
+        <div className='grid gap-1.5'>
+          <Label htmlFor='banned-words'>Tes mots interdits</Label>
+          <Textarea id='banned-words' rows={4} maxLength={20_000} disabled={!manage} value={words} onChange={(e) => setWords(e.target.value)} placeholder={'un mot ou une expression par ligne'} />
+          <p className='text-xs text-muted-foreground'>Un par ligne ou séparés par des virgules, 500 au plus. Majuscules, accents, pluriel en « s » et lettres remplacées par des chiffres sont reconnus.</p>
+        </div>
+        {manage && <Button className='justify-self-start' loading={save.isPending} disabled={!changed} onClick={() => save.mutate()}>Enregistrer</Button>}
+      </div>
+    </Section>
   )
 }
 

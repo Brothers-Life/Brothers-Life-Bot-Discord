@@ -29,13 +29,13 @@ test('counting: the right number in turn, a mistake resets the count, a deleted 
 	await say(COUNT, BOB, '3');
 	assert.equal(executor.reactions.at(-1)[2], '❌', 'twice in a row breaks the series');
 	assert.match(executor.messages.at(-1).payload.content, /cassé la série à \*\*2\*\*/);
-	await say(COUNT, ALICE, '1');
+	await say(COUNT, ALICE, '1', { messageId: '700000000000009999' });
 	await say(COUNT, BOB, 'blabla');
 	assert.ok(executor.deleted.some(([c]) => c === COUNT), 'text without a number is removed');
 	const state = (await core.channelFeatures.list(MAIN)).find(f => f.kind === 'counting').state;
 	assert.deepEqual([state.count, state.best, state.fails], [1, 2, 1]);
-	await core.channelFeatures.onDelete(COUNT, state.lastMessageId);
-	assert.match(executor.messages.at(-1).payload.content, /prochain est \*\*2\*\*/);
+	await core.channelFeatures.onDelete(COUNT, '700000000000009999');
+	assert.match(executor.messages.at(-1).payload.content, /prochain nombre est \*\*1\*\*/);
 	await core.channelFeatures.setCount(owner, COUNT, 50);
 	await say(COUNT, CAROL, '51');
 	assert.equal(executor.reactions.at(-1)[2], '✅');

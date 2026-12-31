@@ -1,0 +1,26 @@
+meta {
+  name: POST /streams/euler/test
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/api/streams/euler/test
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "channel": "channel"
+  }
+}
+
+docs {
+  Créer / agir — `POST /api/streams/euler/test`
+
+  Permission requise : `notifications.manage`
+
+  Corps JSON :
+  - `channel` (string) — obligatoire
+}

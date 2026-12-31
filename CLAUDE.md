@@ -92,6 +92,8 @@ Réseau de serveurs, rangs et permissions synchronisés, staff sync, sanctions (
 
 ### Mini-jeux de salon (`src/core/channelGames.js`, branché dans `channelFeatures.js`, `/jeux`)
 - Chaîne de mots, nombre mystère, pendu, mot mélangé, quiz (questions du bot et du panel), colis surprise (dans n’importe quel salon, à côté d’une conversation). Points par jour dans `channel_game_scores`, compteur et « un mot » compris, utilisables dans les classements.
+- **Message supprimé = ne compte plus** : ce que chaque message a rapporté est gardé 45 jours (`channel_game_plays`, migration 030) et repris à la suppression (`onDelete`, à l’unité ou en masse) ; compteur et chaîne de mots reviennent en arrière (`state.trail`, 100 derniers), le mot quitte la phrase en cours. Une manche déjà gagnée n’est pas rejouée. Pendant 30 s après un retour en arrière, une erreur ne casse pas la série.
+- **Mots interdits** (`src/core/bannedWords.js`, `settings` `channelGames.words:<serveur>`, insultes courantes actives par défaut) : message supprimé, modifié compris, sans casser la série ; pas dans les salons du colis surprise ; la réponse attendue par le bot est toujours acceptée.
 - L’état change **avant** le premier `await` (deux bonnes réponses en même temps : un seul gagnant). Ce qu’il faut trouver est dans `state.secret`, jamais envoyé au panel. Rien n’avance dans un salon où personne n’écrit.
 
 ### Vie de la ville (`src/core/cityLife.js`, page `/city-life`, composant `cb:`), éteinte par défaut

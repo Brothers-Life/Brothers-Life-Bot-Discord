@@ -168,7 +168,7 @@ export function createCore({ db, config, executor, logger = console, fetchImpl =
 	stats.addVariables(async () => core.fivem.variables());
 	const fivemEvents = createFivemEvents({ db, settings, audit, logs, executor, network, variables, fivem, logger });
 	const memberInsights = createMemberInsights({ db, stats, events });
-	const channelFeatures = createChannelFeatures({ db, network, audit, executor, logger });
+	const channelFeatures = createChannelFeatures({ db, network, audit, executor, settings, logger });
 	logs.registerCategory('channelfeatures', 'Salons automatiques (mini-jeux, compteur, un mot, message en bas…)');
 	const verification = createVerification({ db, network, audit, settings, executor, logs, onboarding, logger });
 	const embedBuilder = createEmbedBuilder({ db, network, audit, executor });

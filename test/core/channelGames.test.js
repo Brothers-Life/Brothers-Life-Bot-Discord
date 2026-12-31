@@ -18,6 +18,12 @@ const chief = { id: 'chief', source: 'panel', can: () => true };
 function memoryDb() {
 	const rows = new Map();
 	const scores = new Map();
+	const plays = [];
+	const take = (p) => {
+		const s = scores.get([p.guildId, p.userId, p.day, p.game].join());
+		Object.assign(s, { points: s.points - p.points, wins: s.wins - p.wins });
+		return true;
+	};
 	const statements = [
 		[/^SELECT \* FROM channel_features ORDER/, () => [...rows.values()]],
 		[/^SELECT \* FROM channel_features WHERE guild_id/, guildId => [...rows.values()].filter(r => r.guild_id === guildId)],
@@ -36,7 +42,13 @@ function memoryDb() {
 			rows.delete(channelId + kind);
 			return [];
 		}],
-		[/^INSERT INTO channel_game_scores/, (guildId, userId, day, game, points, wins) => {
+		[/^DELETE FROM channel_game_plays/, () => []],
+		[/^WITH gone/, (messageId) => {
+			for (const p of plays.splice(0).filter(x => x.messageId !== messageId || !take(x))) plays.push(p);
+			return [];
+		}],
+		[/^WITH play/, ({ messageId, guildId, userId, day, game, points, wins }) => {
+			plays.push({ messageId, guildId, userId, day, game, points, wins });
 			const key = [guildId, userId, day, game].join();
 			const old = scores.get(key) ?? { guildId, userId, day, game, points: 0, wins: 0 };
 			scores.set(key, { ...old, points: old.points + points, wins: old.wins + wins });
@@ -48,9 +60,9 @@ function memoryDb() {
 				const old = out.get(s.userId) ?? { userId: s.userId, points: 0, wins: 0 };
 				out.set(s.userId, { ...old, points: old.points + s.points, wins: old.wins + s.wins });
 			}
-			return [...out.values()].sort((a, b) => b.points - a.points || (a.userId < b.userId ? -1 : 1));
+			return [...out.values()].filter(s => s.points > 0).sort((a, b) => b.points - a.points || (a.userId < b.userId ? -1 : 1));
 		}],
-		[/^SELECT DISTINCT day/, (guildId, userId) => [...new Set([...scores.values()].filter(s => s.guildId === guildId && s.userId === userId).map(s => s.day))].sort().reverse().map(day => ({ day }))],
+		[/^SELECT DISTINCT day/, (guildId, userId) => [...new Set([...scores.values()].filter(s => s.guildId === guildId && s.userId === userId && s.points > 0).map(s => s.day))].sort().reverse().map(day => ({ day }))],
 	];
 	return {
 		prepare(sql) {
@@ -62,23 +74,26 @@ function memoryDb() {
 	};
 }
 
-function build({ db, network, audit, executor, actor }) {
+function build({ db, network, audit, executor, settings, actor }) {
 	let clock = START;
 	const rolls = [];
 	const warnings = [];
 	for (const [id, name] of [[GAME, 'jeux'], [TALK, 'general']]) executor.channels.set(id, { guildId: MAIN, name, announcement: false });
 	const features = createChannelFeatures({
-		db, network, audit, executor, logger: { warn: (...args) => warnings.push(args.join(' ')) },
+		db, network, audit, executor, settings, logger: { warn: (...args) => warnings.push(args.join(' ')) },
 		now: () => clock,
 		// The next draws; 0 (the first of the list) when nothing is planned
 		random: () => rolls.shift() ?? 0,
 	});
 	let n = 0;
+	const idOf = i => String(700000000000002000n + BigInt(i));
 	return {
 		features, executor, rolls, warnings,
 		advance: (ms) => { clock += ms; },
 		set: (kind, config = {}, channelId = GAME) => features.set(actor, { guildId: MAIN, channelId, kind, config }),
-		say: (authorId, content, channelId = GAME) => features.onMessage({ guildId: MAIN, channelId, messageId: String(700000000000002000n + BigInt(++n)), authorId, bot: false, self: false, content, attachments: 0, mediaEmbeds: 0, staff: false }),
+		say: (authorId, content, channelId = GAME) => features.onMessage({ guildId: MAIN, channelId, messageId: idOf(++n), authorId, bot: false, self: false, content, attachments: 0, mediaEmbeds: 0, staff: false }),
+		// The messages said, counted from the last one (0)
+		erase: (back, channelId = GAME) => features.onDelete(channelId, [back].flat().map(i => idOf(n - i))),
 		state: async (kind, channelId = GAME) => (await features.list(MAIN)).find(f => f.kind === kind && f.channelId === channelId).state,
 		points: async () => Object.fromEntries((await features.scoreboard(MAIN, ALICE)).top.map(r => [r.userId, [r.points, r.wins]])),
 		texts: () => executor.messages.map(m => [m.payload.embed.title, m.payload.embed.description].filter(Boolean).join(' ')),
@@ -86,11 +101,15 @@ function build({ db, network, audit, executor, actor }) {
 	};
 }
 
-const setup = () => build({ db: memoryDb(), network: { find: async () => ({ status: 'active' }) }, audit: { record: async () => undefined }, executor: createFakeExecutor(), actor: chief });
+const fakeSettings = () => {
+	const map = new Map();
+	return { get: async key => map.get(key) ?? null, set: async (key, value) => { map.set(key, value); } };
+};
+const setup = () => build({ settings: fakeSettings(), db: memoryDb(), network: { find: async () => ({ status: 'active' }) }, audit: { record: async () => undefined }, executor: createFakeExecutor(), actor: chief });
 
 async function setupDatabase() {
 	const ctx = await withNetwork();
-	return { ...build({ db: ctx.db, network: ctx.core.network, audit: ctx.core.audit, executor: ctx.executor, actor: ctx.owner }), db: ctx.db };
+	return { ...build({ db: ctx.db, network: ctx.core.network, audit: ctx.core.audit, executor: ctx.executor, settings: ctx.core.settings, actor: ctx.owner }), db: ctx.db };
 }
 
 // Runs once, while the bot posts the message that matches
@@ -326,6 +345,118 @@ test('a game that could not write starts once the channel is open to the bot', a
 	t.executor.failOn.delete(GAME);
 	await t.set('guess');
 	assert.match(t.texts().at(-1) ?? '', /Je pense à un nombre/);
+});
+
+async function erased(t) {
+	await t.set('counting');
+	for (const [who, said] of [[ALICE, '1'], [BOB, '2'], [ALICE, '3'], [BOB, '4']]) await t.say(who, said);
+	await t.erase(1);
+	assert.equal((await t.state('counting')).count, 4, 'in the middle: the rest stands');
+	assert.deepEqual(await t.points(), { [ALICE]: [1, 0], [BOB]: [2, 0] });
+	await t.erase(0);
+	const state = await t.state('counting');
+	assert.deepEqual([state.count, state.best, state.lastUserId], [2, 2, BOB], 'the one deleted before goes too');
+	assert.equal(state.trail, undefined);
+	assert.match(t.executor.messages.at(-1).payload.content, /Les 2 derniers messages.*nombre est \*\*3\*\*/);
+	await t.erase(0);
+	assert.deepEqual(await t.points(), { [ALICE]: [1, 0], [BOB]: [1, 0] }, 'taken back once only');
+	await t.say(ALICE, '5');
+	assert.equal((await t.state('counting')).count, 2, 'answering a message that has just gone breaks nothing');
+	await t.say(ALICE, '3');
+	assert.equal((await t.state('counting')).count, 3);
+	t.advance(MINUTE);
+	await t.say(BOB, '9');
+	assert.equal((await t.state('counting')).count, 0);
+	await t.erase([2, 1, 0]);
+	assert.equal((await t.state('counting')).count, 0, 'a broken series does not come back');
+	assert.deepEqual(await t.points(), { [ALICE]: [1, 0], [BOB]: [1, 0] });
+}
+
+test('deleted messages no longer count', async () => erased(await setup()));
+
+test('database: deleted messages no longer count', async () => {
+	const t = await setupDatabase();
+	await erased(t);
+	t.advance(60 * DAY);
+	await t.features.tick();
+	assert.deepEqual(await t.db.prepare('SELECT * FROM channel_game_plays').all(), []);
+	assert.deepEqual(t.warnings, []);
+});
+
+test('deleted messages: word chain, sentence and rounds won', async () => {
+	const t = await setup();
+	await t.set('wordchain', { resetOnFail: true });
+	await t.say(ALICE, 'enquete');
+	await t.say(BOB, 'essor');
+	await t.erase(0);
+	assert.deepEqual([(await t.state('wordchain')).last, (await t.state('wordchain')).length], ['enquete', 2]);
+	assert.match(t.executor.messages.at(-1).payload.content, /un mot en \*\*E\*\*/);
+	await t.say(BOB, 'essor');
+	assert.equal((await t.state('wordchain')).length, 3, 'the word can be played again');
+
+	await t.features.remove(chief, GAME, 'wordchain');
+	await t.set('oneword');
+	for (const [who, said] of [[ALICE, 'Il'], [BOB, 'vilain'], [CAROL, 'était']]) await t.say(who, said);
+	await t.erase(1);
+	const story = await t.state('oneword');
+	assert.deepEqual([story.words, story.authors, story.lastUserId], [['Il', 'était'], [ALICE, CAROL], CAROL]);
+
+	await t.features.remove(chief, GAME, 'oneword');
+	await t.set('quiz', { onlyOwn: true, questions: 'Un ? | un\nDeux ? | deux' });
+	const before = (await t.points())[BOB];
+	await t.say(BOB, 'un');
+	await t.erase(0);
+	assert.deepEqual((await t.points())[BOB], before, 'points and win taken back');
+});
+
+test('deleted while the bot is still busy with it: nothing is counted', async () => {
+	const t = await setup();
+	await t.set('counting');
+	await Promise.all([t.say(ALICE, '1'), t.erase(0)]);
+	await Promise.all([t.say(BOB, '1'), t.erase(0)]);
+	assert.equal((await t.state('counting')).count ?? 0, 0);
+	assert.deepEqual(await t.points(), {});
+});
+
+test('forbidden words: removed, not counted, the series stands', async () => {
+	const t = await setup();
+	await t.set('counting');
+	await t.say(ALICE, '1');
+	for (const said of ['2 connard', '2 C0NNARD', '2 p.u.t.e', '2 PUUUUTE', '2 putes', '2 fils  de pute']) {
+		const { length } = t.executor.deleted;
+		await t.say(BOB, said);
+		assert.equal(t.executor.deleted.length, length + 1, said);
+		assert.match(t.executor.temporary.at(-1).content, /interdit/, said);
+	}
+	assert.equal((await t.state('counting')).count, 1);
+	await t.say(BOB, '2 députe computer');
+	assert.equal((await t.state('counting')).count, 2, 'never inside another word');
+
+	assert.deepEqual(await t.features.setBannedWords(chief, MAIN, { words: 'Pastèque, melon\npasteque;x; ', common: false }), { common: false, words: ['pasteque', 'melon'] });
+	await t.say(ALICE, '3 pastèques');
+	assert.equal((await t.state('counting')).count, 2);
+	await t.say(ALICE, '3 connard');
+	assert.equal((await t.state('counting')).count, 3, 'the common list is off');
+	await assert.rejects(t.features.setBannedWords({ id: ALICE, can: () => false }, MAIN, { words: '' }), /Permission manquante/);
+
+	const { length } = t.executor.deleted;
+	const edit = content => t.features.onEdit({ channelId: GAME, messageId: '1', authorId: ALICE, bot: false, self: false, content });
+	await edit('3 ok');
+	assert.equal(t.executor.deleted.length, length);
+	await edit('3 melon');
+	assert.equal(t.executor.deleted.length, length + 1, 'an edit does not get round it');
+});
+
+test('forbidden words: the answer asked by the bot is accepted, a conversation is left alone', async () => {
+	const t = await setup();
+	await t.features.setBannedWords(chief, MAIN, { words: 'sable, paris' });
+	await t.set('scramble', { onlyOwn: true, words: 'sable\nvolcan', points: 5 });
+	await t.say(ALICE, 'sable');
+	assert.deepEqual(await t.points(), { [ALICE]: [5, 1] });
+	await t.set('drop', {}, TALK);
+	const { length } = t.executor.deleted;
+	await t.say(ALICE, 'connard', TALK);
+	assert.equal(t.executor.deleted.length, length);
 });
 
 async function scoreboard(t) {

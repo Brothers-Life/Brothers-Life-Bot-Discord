@@ -1,0 +1,21 @@
+meta {
+  name: POST /streams/signal
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{baseUrl}}/api/streams/signal
+  body: json
+  auth: inherit
+}
+
+body:json {
+  ""
+}
+
+docs {
+  Créer / agir — `POST /api/streams/signal`
+
+  Permission requise : `notifications.signal`
+}

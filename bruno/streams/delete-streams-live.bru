@@ -1,0 +1,21 @@
+meta {
+  name: DELETE /streams/live
+  type: http
+  seq: 8
+}
+
+delete {
+  url: {{baseUrl}}/api/streams/live
+  body: none
+  auth: inherit
+}
+
+docs {
+  Supprimer — `DELETE /api/streams/live`
+
+  Permission requise : `notifications.manage`
+
+  Corps JSON :
+  - `channel` (string) — obligatoire
+  - `title` (string)
+}

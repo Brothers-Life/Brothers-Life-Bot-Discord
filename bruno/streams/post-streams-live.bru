@@ -1,0 +1,28 @@
+meta {
+  name: POST /streams/live
+  type: http
+  seq: 9
+}
+
+post {
+  url: {{baseUrl}}/api/streams/live
+  body: json
+  auth: inherit
+}
+
+body:json {
+  {
+    "channel": "channel",
+    "title": "title"
+  }
+}
+
+docs {
+  Créer / agir — `POST /api/streams/live`
+
+  Permission requise : `notifications.manage`
+
+  Corps JSON :
+  - `channel` (string) — obligatoire
+  - `title` (string)
+}

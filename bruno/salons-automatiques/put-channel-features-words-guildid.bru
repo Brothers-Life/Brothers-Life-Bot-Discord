@@ -1,0 +1,32 @@
+meta {
+  name: PUT /channel-features/words/:guildId
+  type: http
+  seq: 5
+}
+
+put {
+  url: {{baseUrl}}/api/channel-features/words/:guildId
+  body: json
+  auth: inherit
+}
+
+params:path {
+  guildId: 
+}
+
+body:json {
+  {
+    "words": "words",
+    "common": false
+  }
+}
+
+docs {
+  Remplacer — `PUT /api/channel-features/words/:guildId`
+
+  Permission requise : `channelfeatures.manage`
+
+  Corps JSON :
+  - `words` (string) — obligatoire
+  - `common` (boolean) — obligatoire
+}
