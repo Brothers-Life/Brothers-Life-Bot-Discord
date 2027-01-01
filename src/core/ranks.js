@@ -226,6 +226,15 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 			return principal;
 		},
 
+		// A permission ticked on one of the ranks of this person. Being the owner, "every permission" or what comes
+		// from the ranks below does not count (to be ignored by the automod must be a choice)
+		async hasTicked(userId, permission) {
+			for (const rank of await computeRanks(String(userId))) {
+				if (!rank.allPermissions && (await storedOf(rank.id)).includes(permission)) return true;
+			}
+			return false;
+		},
+
 		invalidate,
 
 		async create(actor, { name, level, color = null, permissions = [], inherit = false, syncRoles = true, freeOrder = false, allPermissions = false }) {
@@ -313,7 +322,7 @@ export function createRankService({ db, audit, ownerId, getMainGuildId, getMembe
 			const rank = await getOrThrow(id);
 			let copyName = String(name ?? '').trim() || `${rank.name} (copie)`;
 			for (let i = 2; !name && await q.byName.get(copyName, -1); i++) copyName = `${rank.name} (copie ${i})`;
-			return service.create(actor, { name: copyName.slice(0, 50), level: level ?? Math.max(0, rank.level - 1), color: rank.color, permissions: rank.permissions, inherit: rank.inherit, syncRoles: rank.syncRoles, freeOrder: rank.freeOrder, allPermissions: rank.allPermissions });
+			return service.create(actor, { name: copyName.slice(0, 50), level: level ?? Math.max(0, rank.level - 1), color: rank.color, permissions: rank.allPermissions ? rank.permissions.filter(p => p !== 'automod.bypass') : rank.permissions, inherit: rank.inherit, syncRoles: rank.syncRoles, freeOrder: rank.freeOrder, allPermissions: rank.allPermissions });
 		},
 
 		async remove(actor, id) {

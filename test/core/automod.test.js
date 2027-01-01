@@ -146,3 +146,26 @@ test('a forbidden word: deleted, its author told, no sanction', async () => {
 	assert.match(executor.temporary.at(-1).content, /interdit/);
 	assert.deepEqual(executor.calls, []);
 });
+
+test('nobody is ignored by default: the owner and the full ranks lose their message, without a sanction', async () => {
+	const { core, owner, executor } = await setup();
+	const full = await core.ranks.create(owner, { name: 'Full', level: 50, allPermissions: true });
+	await core.ranks.assignDirect(owner, ALICE, full.id);
+	for (const userId of [owner.id, ALICE]) {
+		const result = await core.automod.handleMessage(facts({ userId, content: 'connard' }));
+		assert.deepEqual([result.rule, result.action, result.sanction], ['word', 'delete', null]);
+		assert.equal(await core.automod.handleMessage(facts({ userId, content: 'Nouveau site https://exemple.fr', hasEveryone: true })), null, 'an announcement stays');
+	}
+	assert.equal((await core.automod.handleMessage(facts({ userId: owner.id, content: 'connard https://exemple.fr', hasEveryone: true }))).rule, 'word');
+	assert.equal((await core.automod.handleMessage(facts({ userId: ALICE, content: 'https://dlscord-gift.com' }))).action, 'delete');
+	assert.equal(executor.deleted.length, 4);
+	assert.deepEqual(executor.calls, []);
+
+	// Ticked on a rank: ignored. Inherited from it: not
+	const ticked = await core.ranks.create(owner, { name: 'Ignoré', level: 5, permissions: ['automod.bypass'] });
+	const above = await core.ranks.create(owner, { name: 'Au-dessus', level: 6, inherit: true });
+	await core.ranks.assignDirect(owner, SPAMMER, above.id);
+	assert.equal((await core.automod.handleMessage(facts({ content: 'connard' }))).rule, 'word');
+	await core.ranks.assignDirect(owner, SPAMMER, ticked.id);
+	assert.equal(await core.automod.handleMessage(facts({ content: 'connard' })), null);
+});

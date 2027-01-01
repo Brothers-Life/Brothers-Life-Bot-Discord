@@ -229,7 +229,9 @@ function RankDialog({ draft, payload, maxLevel, canGrant, saving, onClose, onSav
   const [closed, setClosed] = useState<Set<string>>(new Set())
   const { confirm, dialog } = useConfirm()
   // A preset or a copy replaces what is checked: ask first when something was already chosen
-  const replacePerms = async (keys: string[], what: string) => {
+  const replacePerms = async (wanted: string[], what: string) => {
+    // To be ignored by the automod is ticked by hand, never by a preset or a copy
+    const keys = wanted.filter((k) => k !== 'automod.bypass')
     const current = d.permissions.filter((k) => k !== 'panel.access')
     if (current.length && !(await confirm({
       title: 'Remplacer les permissions cochées ?',
@@ -304,7 +306,7 @@ function RankDialog({ draft, payload, maxLevel, canGrant, saving, onClose, onSav
               <span className='font-medium'>Toutes les permissions, même les futures</span>
               <span className='block text-xs text-muted-foreground'>
                 {allKeys.every(canGrant)
-                  ? 'Ce rang peut tout faire. Quand une mise à jour ajoute une permission, il la reçoit tout de suite.'
+                  ? 'Ce rang peut tout faire. Quand une mise à jour ajoute une permission, il la reçoit tout de suite. Seule exception : il n’est pas ignoré par l’automod.'
                   : 'Il faut avoir soi-même toutes les permissions pour changer cette option.'}
               </span>
             </span>

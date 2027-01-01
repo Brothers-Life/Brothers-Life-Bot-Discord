@@ -83,6 +83,8 @@ function matchesDomain(host, domain) {
 	return host === domain || host.endsWith(`.${domain}`);
 }
 
+export const EVERYONE_LINK = '@everyone avec un lien';
+
 // Returns a reason string when the message looks like a scam, otherwise null
 export function detectScam(content, { customDomains = [], customPatterns = [], hasEveryone = false, blockEveryoneLinks = true } = {}) {
 	const hosts = extractHosts(content);
@@ -101,7 +103,7 @@ export function detectScam(content, { customDomains = [], customPatterns = [], h
 	const bait = BAIT.find(re => re.test(content));
 	if (bait && suspiciousHosts.length) return 'message d’appât avec un lien (nitro, steam, crypto…)';
 
-	if (blockEveryoneLinks && hasEveryone && suspiciousHosts.length) return '@everyone avec un lien';
+	if (blockEveryoneLinks && hasEveryone && suspiciousHosts.length) return EVERYONE_LINK;
 	return null;
 }
 

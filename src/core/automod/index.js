@@ -1,11 +1,11 @@
 import { definePermission } from '../permissions.js';
 import { ForbiddenError, ValidationError } from '../errors.js';
 import { createAutomodEngine, normalizeConfig, DEFAULT_CONFIG } from './engine.js';
-import { extractInvites } from './scam.js';
+import { EVERYONE_LINK, extractInvites } from './scam.js';
 
 definePermission('automod.view', { label: 'Voir la configuration de l’automod', category: 'Automod' });
 definePermission('automod.manage', { label: 'Configurer l’automod', category: 'Automod' });
-definePermission('automod.bypass', { label: 'Ignoré par l’automod', category: 'Automod' });
+definePermission('automod.bypass', { label: 'Ignoré par l’automod (à cocher exprès : ni le propriétaire ni « Toutes les permissions » ne l’ont)', category: 'Automod' });
 
 export const NETWORK = '*';
 const COOLDOWN_MS = 10_000;
@@ -149,9 +149,19 @@ export function createAutomod({ db, network, sanctions, ranks, audit, executor, 
 			if (config.pings.enabled && !edited && (facts.mentionedUserIds?.length || facts.mentionedRoleIds?.length)) {
 				facts = { ...facts, protectedPing: await protectedPing(config.pings, facts) };
 			}
-			const verdict = engine.evaluate(config, facts, { edited });
+			let verdict = engine.evaluate(config, facts, { edited });
 			if (!verdict) return null;
-			if ((await ranks.resolve(facts.userId)).can('automod.bypass')) return null;
+			if (await ranks.hasTicked(facts.userId, 'automod.bypass')) return null;
+			// Those who run the automod, the owner included: their message goes like any other, but they are never
+			// sanctioned, and they may announce a link to everyone or mention the staff
+			const manager = (await ranks.resolve(facts.userId)).can('automod.manage');
+			if (manager) {
+				if (verdict.reason === EVERYONE_LINK || verdict.rule === 'ping') {
+					verdict = engine.evaluate({ ...config, scam: { ...config.scam, blockEveryoneLinks: false }, pings: { ...config.pings, enabled: false } }, facts, { edited });
+					if (!verdict) return null;
+				}
+				verdict = { ...verdict, action: 'delete' };
+			}
 
 			await executor.deleteMessage(facts.channelId, facts.messageId).catch(() => null);
 
@@ -164,8 +174,9 @@ export function createAutomod({ db, network, sanctions, ranks, audit, executor, 
 			lastAction.set(key, now());
 			engine.reset(facts.guildId, facts.userId);
 
-			if (verdict.rule === 'word' && verdict.action === 'delete') {
-				await executor.sendTemporary(facts.channelId, `🚫 <@${facts.userId}> ce mot est interdit ici.`, 6000).catch(() => null);
+			if (verdict.action === 'delete' && (verdict.rule === 'word' || manager)) {
+				const why = verdict.rule === 'word' ? 'ce mot est interdit ici.' : `message supprimé par l’automod : ${verdict.reason}.`;
+				await executor.sendTemporary(facts.channelId, `🚫 <@${facts.userId}> ${why}`, 6000).catch(() => null);
 			}
 
 			let sanction = null;

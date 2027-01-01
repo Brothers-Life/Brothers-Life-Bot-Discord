@@ -47,7 +47,7 @@ function AutomodPage() {
   return (
     <Page
       title='Automod'
-      description='Le réglage du réseau s’applique à tous les serveurs, sauf à ceux que tu personnalises. Le staff qui a la permission « Ignoré par l’automod » n’est jamais touché.'
+      description='Le réglage du réseau s’applique à tous les serveurs, sauf à ceux que tu personnalises. Personne n’y échappe par défaut, propriétaire compris : il faut cocher « Ignoré par l’automod » sur un rang. Ceux qui gèrent l’automod perdent leur message mais ne sont jamais sanctionnés.'
     >
       <SeeAlso links={others(PROTECTION_SEE_ALSO, '/automod')}>L’automod surveille les messages. Les autres protections :</SeeAlso>
       {isLoading && <Skeleton className='h-96 w-full' />}
@@ -251,7 +251,7 @@ function AutomodForm({ target, initial, inherited, editable, onDirty }: { target
         </div>
       </Block>
 
-      <Block title='Mots interdits' description='Insultes et mots de ton choix, dans tous les salons. Le staff ignoré par l’automod et les salons ou rôles exemptés ne sont pas concernés.' enabled={config.words.enabled} onToggle={(v) => patch('words', { enabled: v })} disabled={disabled}>
+      <Block title='Mots interdits' description='Insultes et mots de ton choix, dans tous les salons et pour tout le monde, propriétaire compris. Seuls passent les salons et rôles exemptés, et les rangs où « Ignoré par l’automod » est coché.' enabled={config.words.enabled} onToggle={(v) => patch('words', { enabled: v })} disabled={disabled}>
         <ActionField id='words-action' section={config.words} onChange={(p) => patch('words', p)} disabled={disabled} />
         <label className='flex items-center gap-2 text-sm'>
           <Checkbox checked={config.words.common} onCheckedChange={(v) => patch('words', { common: v === true })} disabled={disabled} />
