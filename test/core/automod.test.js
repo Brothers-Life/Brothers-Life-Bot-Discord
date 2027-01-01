@@ -136,3 +136,13 @@ test('pings: protected ranks, their roles and listed people; replies and plain m
 	await core.automod.setConfig(owner, NETWORK, { pings: { enabled: true, protectedRanks: [String(modo.id)], allowReplies: false } });
 	assert.equal((await ping('300000000000000007', { mentionedUserIds: [ALICE], repliedUserId: ALICE })).rule, 'ping');
 });
+
+test('a forbidden word: deleted, its author told, no sanction', async () => {
+	const { core, owner, executor } = await setup();
+	await core.automod.setConfig(owner, NETWORK, { words: { enabled: true, list: ['pastèque'] } });
+	const result = await core.automod.handleMessage(facts({ content: 'PASTEQUE' }));
+	assert.deepEqual([result.rule, result.sanction], ['word', null]);
+	assert.equal(executor.deleted.length, 1);
+	assert.match(executor.temporary.at(-1).content, /interdit/);
+	assert.deepEqual(executor.calls, []);
+});

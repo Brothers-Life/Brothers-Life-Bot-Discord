@@ -1,4 +1,5 @@
 import { NETWORK } from '../../core/automod/index.js';
+import { COMMON } from '../../core/bannedWords.js';
 import { NotFoundError } from '../../core/errors.js';
 
 const target = { type: 'object', properties: { guildId: { type: 'string', pattern: '^(\\d{17,20}|\\*)$' } }, required: ['guildId'] };
@@ -9,6 +10,7 @@ export function registerAutomodRoutes(app, { core }) {
 	app.get('/api/automod', { config: { permission: 'automod.view' } }, async () => ({
 		...await automod.describe(),
 		defaults: await automod.defaults(),
+		commonWords: COMMON,
 		// To choose the ranks protected against mentions
 		ranks: (await core.ranks.list()).map(({ id, name, color, level }) => ({ id, name, color, level })),
 	}));

@@ -124,3 +124,21 @@ test('engine: invites when enabled, with allowed codes', () => {
 	assert.equal(engine.evaluate(config, message({ content: 'discord.gg/brotherslife' })), null);
 	assert.equal(engine.evaluate(config, message({ content: 'discord.gg/autre' })).rule, 'invite');
 });
+
+test('forbidden words: on by default, whole words only, edits included', () => {
+	const engine = createAutomodEngine();
+	let n = 0;
+	const said = content => ({ guildId: 'g', userId: `u${++n}`, content });
+	for (const text of ['connard', 'une BITE', 'chattes', 'fils de pute', 'f.d.p']) assert.equal(engine.evaluate(normalizeConfig(), said(text))?.action, 'delete', text);
+	for (const text of ['putain la police', 'un habitant', 'chat', 'il a dispute', 'salopette', 'pipeline']) assert.equal(engine.evaluate(normalizeConfig(), said(text)), null, text);
+	assert.equal(engine.evaluate(normalizeConfig({ words: { enabled: false } }), said('connard')), null);
+	const config = normalizeConfig({ words: { enabled: true, action: 'timeout', timeoutMinutes: 5, list: ['Pastèque', 'pasteque', 'x', 'mauvais mot'] } });
+	assert.deepEqual(config.words.list, ['pasteque', 'mauvais mot']);
+	const found = engine.evaluate(config, said('espèce de C0NNARD !'));
+	assert.deepEqual([found.rule, found.action, found.timeoutMinutes], ['word', 'timeout', 5]);
+	assert.match(found.reason, /connard/);
+	assert.equal(engine.evaluate(config, said('une pastèque'), { edited: true }).rule, 'word');
+	assert.equal(engine.evaluate(config, said('un mauvais  mot')).rule, 'word');
+	assert.equal(engine.evaluate(config, said('le député ordinateur')), null);
+	assert.equal(engine.evaluate(normalizeConfig({ words: { enabled: true, common: false } }), said('connard')), null);
+});

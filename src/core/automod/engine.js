@@ -1,3 +1,4 @@
+import { bannedMatcher, normalizeBanned } from '../bannedWords.js';
 import { detectScam, extractInvites } from './scam.js';
 
 export const ACTIONS = ['delete', 'warn', 'timeout', 'kick', 'ban', 'network_ban'];
@@ -11,6 +12,8 @@ export const DEFAULT_CONFIG = {
 	scam: { enabled: true, action: 'network_ban', customDomains: [], customPatterns: [], blockEveryoneLinks: true },
 	// allowNetwork: invites to the servers of the network are always fine
 	invites: { enabled: false, action: 'delete', allowNetwork: true, allowedCodes: [] },
+	// Forbidden words in every channel: the common insults and the list of the server
+	words: { enabled: true, action: 'delete', timeoutMinutes: 10, common: true, list: [] },
 	// Mentions of the staff: members holding one of these ranks (ids, as strings), the roles linked to those ranks,
 	// and these people. allowReplies: the mention that comes with a reply is not counted.
 	pings: { enabled: false, action: 'delete', timeoutMinutes: 10, protectedRanks: [], protectedUsers: [], allowReplies: true },
@@ -23,20 +26,22 @@ export function normalizeConfig(input = {}) {
 	for (const key of ['exemptRoles', 'exemptChannels']) {
 		if (Array.isArray(input[key])) out[key] = input[key].filter(v => typeof v === 'string').slice(0, 100);
 	}
-	for (const section of ['spam', 'uploads', 'scam', 'invites', 'pings']) {
+	for (const section of ['spam', 'uploads', 'scam', 'invites', 'words', 'pings']) {
 		for (const [key, fallback] of Object.entries(DEFAULT_CONFIG[section])) {
 			const value = input[section]?.[key];
 			if (value === undefined) continue;
 			if (typeof fallback === 'boolean' && typeof value === 'boolean') out[section][key] = value;
 			if (typeof fallback === 'number' && Number.isFinite(value)) out[section][key] = Math.max(1, Math.min(Math.round(value), 10_000));
 			if (key === 'action' && ACTIONS.includes(value)) out[section][key] = value;
-			if (Array.isArray(fallback) && Array.isArray(value)) out[section][key] = value.filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()).slice(0, 200);
+			if (Array.isArray(fallback) && Array.isArray(value)) out[section][key] = value.filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()).slice(0, section === 'words' ? 500 : 200);
 		}
 	}
 	// "https://discord.gg/abc" or "abc": keep the code only
 	out.invites.allowedCodes = out.invites.allowedCodes.map(code => code.split('/').filter(Boolean).pop());
 	out.pings.protectedRanks = out.pings.protectedRanks.filter(id => /^\d{1,9}$/.test(id));
 	out.pings.protectedUsers = out.pings.protectedUsers.filter(id => /^\d{17,20}$/.test(id));
+	out.words.list = normalizeBanned({ words: out.words.list }).words;
+	out.words.timeoutMinutes = Math.min(out.words.timeoutMinutes, 40_320);
 	out.pings.timeoutMinutes = Math.min(out.pings.timeoutMinutes, 40_320);
 	out.spam.timeoutMinutes = Math.min(out.spam.timeoutMinutes, 40_320);
 	out.uploads.timeoutMinutes = Math.min(out.uploads.timeoutMinutes, 40_320);
@@ -48,6 +53,12 @@ export function normalizeConfig(input = {}) {
 export function createAutomodEngine({ now = Date.now, historySeconds = 120 } = {}) {
 	const history = new Map();
 	let evaluations = 0;
+	// The list of a config is prepared once, not for every message
+	const matchers = new WeakMap();
+	function forbidden(words, content) {
+		if (!matchers.has(words)) matchers.set(words, bannedMatcher({ common: words.common, words: words.list }));
+		return matchers.get(words)(content);
+	}
 
 	// Members who stopped writing would otherwise stay in memory for good
 	function sweep() {
@@ -85,6 +96,11 @@ export function createAutomodEngine({ now = Date.now, historySeconds = 120 } = {
 				const allowed = new Set([...config.invites.allowedCodes, ...(message.allowedInvites ?? [])]);
 				const codes = extractInvites(content).filter(code => !allowed.has(code));
 				if (codes.length) return verdict(config.invites, 'invite', `invitation Discord (${codes[0]})`);
+			}
+
+			if (config.words.enabled) {
+				const word = forbidden(config.words, content);
+				if (word) return verdict(config.words, 'word', `mot interdit (« ${word} »)`);
 			}
 
 			// A mention added by editing a message notifies nobody

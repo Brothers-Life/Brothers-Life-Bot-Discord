@@ -376,7 +376,7 @@ export function createChannelFeatures({ db, network, audit, executor, settings, 
 			const list = await features(m.channelId);
 			if (!list.length || m.self) return;
 			const game = m.bot ? null : list.find(f => PLAYED.includes(f.kind));
-			const refused = Boolean(game) && (await bannedOf(game.guildId)).matches(m.content) && !games.isAnswer(game, m);
+			const refused = Boolean(game && (await bannedOf(game.guildId)).matches(m.content)) && !games.isAnswer(game, m);
 			// Refused: the message goes, the game goes on as if it had never been written
 			if (refused) {
 				await remove(m);

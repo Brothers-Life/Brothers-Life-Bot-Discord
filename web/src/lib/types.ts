@@ -210,6 +210,7 @@ export type AutomodConfig = {
   uploads: { enabled: boolean; maxPerMessage: number; maxFiles: number; perSeconds: number; action: AutomodAction; timeoutMinutes: number }
   scam: { enabled: boolean; action: AutomodAction; customDomains: string[]; customPatterns: string[]; blockEveryoneLinks: boolean }
   invites: { enabled: boolean; action: AutomodAction; allowNetwork: boolean; allowedCodes: string[] }
+  words: { enabled: boolean; action: AutomodAction; timeoutMinutes: number; common: boolean; list: string[] }
   pings: { enabled: boolean; action: AutomodAction; timeoutMinutes: number; protectedRanks: string[]; protectedUsers: string[]; allowReplies: boolean }
 }
 
@@ -217,6 +218,7 @@ export type AutomodPayload = {
   network: AutomodConfig
   guilds: { id: string; name: string; custom: boolean; config: AutomodConfig }[]
   defaults: AutomodConfig
+  commonWords: string[]
 }
 
 export type PersonProfile = {

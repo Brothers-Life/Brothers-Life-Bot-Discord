@@ -134,6 +134,12 @@ function Block({ title, description, enabled, onToggle, disabled, children }: {
 const lines = (list: string[]) => list.join('\n')
 const toList = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean)
 
+// One item per line. What is typed is shown as it is: a new line or a space at the end would otherwise vanish at once
+function ListArea({ value, onChange, ...props }: Omit<React.ComponentProps<typeof Textarea>, 'value' | 'onChange'> & { value: string[]; onChange: (list: string[]) => void }) {
+  const [text, setText] = useState(() => lines(value))
+  return <Textarea {...props} value={lines(toList(text)) === lines(value) ? text : lines(value)} onChange={(e) => { setText(e.target.value); onChange(toList(e.target.value)) }} />
+}
+
 function AutomodForm({ target, initial, inherited, editable, onDirty }: { target: string; initial: AutomodConfig; inherited: boolean; editable: boolean; onDirty: (dirty: boolean) => void }) {
   const qc = useQueryClient()
   const [config, setConfig] = useState(initial)
@@ -150,8 +156,10 @@ function AutomodForm({ target, initial, inherited, editable, onDirty }: { target
   useEffect(() => { onDirty(dirty) }, [dirty, onDirty])
 
   const update = <K extends keyof AutomodConfig>(key: K, value: AutomodConfig[K]) => setConfig((c) => ({ ...c, [key]: value }))
-  const staffRanks = useQuery({ queryKey: ['automod'], queryFn: () => api<AutomodPayload & { ranks?: { id: number; name: string; color: string | null; level: number }[] }>('/automod') }).data?.ranks ?? []
-  const patch = <K extends 'spam' | 'uploads' | 'scam' | 'invites' | 'pings'>(key: K, value: Partial<AutomodConfig[K]>) =>
+  const payload = useQuery({ queryKey: ['automod'], queryFn: () => api<AutomodPayload & { ranks?: { id: number; name: string; color: string | null; level: number }[] }>('/automod') }).data
+  const staffRanks = payload?.ranks ?? []
+  const commonWords = payload?.commonWords ?? []
+  const patch = <K extends 'spam' | 'uploads' | 'scam' | 'invites' | 'words' | 'pings'>(key: K, value: Partial<AutomodConfig[K]>) =>
     setConfig((c) => ({ ...c, [key]: { ...c[key], ...value } }))
   const toggleIn = (key: 'exemptRoles' | 'exemptChannels', id: string) =>
     update(key, config[key].includes(id) ? config[key].filter((v) => v !== id) : [...config[key], id])
@@ -202,11 +210,11 @@ function AutomodForm({ target, initial, inherited, editable, onDirty }: { target
         <div className='grid grid-cols-[minmax(0,1fr)] gap-4 sm:grid-cols-2'>
           <div className='grid gap-1.5'>
             <Label htmlFor='scam-domains'>Domaines interdits en plus (un par ligne)</Label>
-            <Textarea id='scam-domains' rows={4} value={lines(config.scam.customDomains)} onChange={(e) => patch('scam', { customDomains: toList(e.target.value) })} disabled={disabled} placeholder='exemple-arnaque.com' />
+            <ListArea id='scam-domains' rows={4} value={config.scam.customDomains} onChange={(list) => patch('scam', { customDomains: list })} disabled={disabled} placeholder='exemple-arnaque.com' />
           </div>
           <div className='grid gap-1.5'>
             <Label htmlFor='scam-patterns'>Phrases interdites avec un lien (une par ligne)</Label>
-            <Textarea id='scam-patterns' rows={4} value={lines(config.scam.customPatterns)} onChange={(e) => patch('scam', { customPatterns: toList(e.target.value) })} disabled={disabled} placeholder='vend compte' />
+            <ListArea id='scam-patterns' rows={4} value={config.scam.customPatterns} onChange={(list) => patch('scam', { customPatterns: list })} disabled={disabled} placeholder='vend compte' />
           </div>
         </div>
       </Block>
@@ -239,7 +247,24 @@ function AutomodForm({ target, initial, inherited, editable, onDirty }: { target
         </label>
         <div className='grid gap-1.5'>
           <Label htmlFor='invite-codes'>Autres invitations autorisées (code ou lien, une par ligne)</Label>
-          <Textarea id='invite-codes' rows={3} value={lines(config.invites.allowedCodes)} onChange={(e) => patch('invites', { allowedCodes: toList(e.target.value) })} disabled={disabled} placeholder='https://discord.gg/partenaire' />
+          <ListArea id='invite-codes' rows={3} value={config.invites.allowedCodes} onChange={(list) => patch('invites', { allowedCodes: list })} disabled={disabled} placeholder='https://discord.gg/partenaire' />
+        </div>
+      </Block>
+
+      <Block title='Mots interdits' description='Insultes et mots de ton choix, dans tous les salons. Le staff ignoré par l’automod et les salons ou rôles exemptés ne sont pas concernés.' enabled={config.words.enabled} onToggle={(v) => patch('words', { enabled: v })} disabled={disabled}>
+        <ActionField id='words-action' section={config.words} onChange={(p) => patch('words', p)} disabled={disabled} />
+        <label className='flex items-center gap-2 text-sm'>
+          <Checkbox checked={config.words.common} onCheckedChange={(v) => patch('words', { common: v === true })} disabled={disabled} />
+          Interdire les insultes courantes
+        </label>
+        <details className='text-xs text-muted-foreground'>
+          <summary className='cursor-pointer'>Voir les {commonWords.length} insultes de la liste</summary>
+          <p className='mt-1.5'>{commonWords.join(', ')}</p>
+        </details>
+        <div className='grid gap-1.5'>
+          <Label htmlFor='words-list'>Tes mots interdits (un par ligne)</Label>
+          <ListArea id='words-list' rows={4} value={config.words.list} onChange={(list) => patch('words', { list: list })} disabled={disabled} placeholder='un mot ou une expression' />
+          <p className='text-xs text-muted-foreground'>500 au plus. Majuscules, accents, pluriel en « s » et lettres remplacées par des chiffres sont reconnus. Les salons de mini-jeux ont aussi leur propre liste, dans Salons auto et mini-jeux.</p>
         </div>
       </Block>
 
@@ -264,7 +289,7 @@ function AutomodForm({ target, initial, inherited, editable, onDirty }: { target
         </fieldset>
         <div className='grid gap-1.5'>
           <Label htmlFor='ping-users'>Personnes protégées en plus (un identifiant Discord par ligne)</Label>
-          <Textarea id='ping-users' rows={2} value={lines(config.pings.protectedUsers)} onChange={(e) => patch('pings', { protectedUsers: toList(e.target.value) })} disabled={disabled} placeholder='123456789012345678' />
+          <ListArea id='ping-users' rows={2} value={config.pings.protectedUsers} onChange={(list) => patch('pings', { protectedUsers: list })} disabled={disabled} placeholder='123456789012345678' />
         </div>
         <label className='flex items-center gap-2 text-sm'>
           <Checkbox checked={config.pings.allowReplies} onCheckedChange={(v) => patch('pings', { allowReplies: v === true })} disabled={disabled} />

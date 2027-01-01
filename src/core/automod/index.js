@@ -164,6 +164,10 @@ export function createAutomod({ db, network, sanctions, ranks, audit, executor, 
 			lastAction.set(key, now());
 			engine.reset(facts.guildId, facts.userId);
 
+			if (verdict.rule === 'word' && verdict.action === 'delete') {
+				await executor.sendTemporary(facts.channelId, `🚫 <@${facts.userId}> ce mot est interdit ici.`, 6000).catch(() => null);
+			}
+
 			let sanction = null;
 			try {
 				sanction = await applyAction(verdict, facts);
